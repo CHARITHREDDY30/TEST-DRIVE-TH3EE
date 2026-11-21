@@ -4,42 +4,42 @@ import { insforge, isInsForgeConfigured } from '../lib/insforge';
 const LOCAL_STORAGE_DELIVERY_KEY = 'th3ee_delivery_settings';
 
 export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
-  defaultFee: 49, // Changed default from ₹149 to ₹49
+  defaultFee: 0, // Changed default from ₹149 to ₹49
   distanceUnit: 'km',
   distancePricingEnabled: false, // Can be toggled on/off by administrator
   freeDeliveryThreshold: 1999, // Orders >= ₹1999 qualify for Free Delivery
-  maxServiceableDistanceKm: 30, // Default serviceable radius
+  maxServiceableDistanceKm: 3000, // Default serviceable radius
   allowManualOverrides: true,
   pricingRules: [
     {
       id: 'rule-local-0-5',
       name: 'Local / Hyperlocal Band',
       minDistanceKm: 0,
-      maxDistanceKm: 5,
+      maxDistanceKm: 25,
       fee: 49,
       isEnabled: true
     },
     {
       id: 'rule-mid-5-10',
       name: 'Mid Distance Band',
-      minDistanceKm: 5.01,
-      maxDistanceKm: 10,
+      minDistanceKm: 25.01,
+      maxDistanceKm: 100,
       fee: 69,
       isEnabled: true
     },
     {
       id: 'rule-extended-10-15',
       name: 'Extended Metro Band',
-      minDistanceKm: 10.01,
-      maxDistanceKm: 15,
+      minDistanceKm: 100.01,
+      maxDistanceKm: 500,
       fee: 99,
       isEnabled: true
     },
     {
       id: 'rule-outer-15-30',
       name: 'Outer Zone Band',
-      minDistanceKm: 15.01,
-      maxDistanceKm: 30,
+      minDistanceKm: 500.01,
+      maxDistanceKm: 1000,
       fee: 149,
       isEnabled: true
     }
@@ -49,7 +49,6 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
     'Bangalore Rural',
     'Hyderabad',
     'Mumbai',
-    'Delhi NCR',
     'Chennai',
     'All India Express Courier'
   ]
