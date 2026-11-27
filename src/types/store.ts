@@ -123,6 +123,9 @@ export interface CartItem {
   images?: string[];
   colors?: ProductColor[];
   slug?: string;
+  category?: string;
+  subcategory?: string;
+  universeId?: string;
 }
 
 export interface DeliveryInfo {

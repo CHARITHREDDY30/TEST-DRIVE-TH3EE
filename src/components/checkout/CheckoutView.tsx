@@ -9,6 +9,8 @@ import { razorpayService } from '../../services/razorpay.service';
 import { broadcastCatalogChange } from '../../services/catalogSync';
 import { PaymentConfirmationReceipt, type ConfirmedOrderReceiptData } from './PaymentConfirmationReceipt';
 import { CouponSelectorModal } from '../coupons/CouponSelectorModal';
+import { useCartCoupons } from '../../hooks/useCartCoupons';
+import { getGuestCartToken } from '../../services/cart.service';
 import { analyticsService } from '../../services/analytics.service';
 import { pincodeService, type PincodeInfo } from '../../services/pincode.service';
 import { deliveryService, DEFAULT_DELIVERY_SETTINGS } from '../../services/delivery.service';
@@ -91,11 +93,6 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   const pinRequestIdRef = useRef<number>(0);
 
   // ── Coupon state ─────────────────────────────────────────────────────────────
-  const [couponCode, setCouponCode] = useState('');
-  const [appliedCoupon, setAppliedCoupon] = useState<any>(null);
-  const [couponDiscount, setCouponDiscount] = useState(0);
-  const [couponMessage, setCouponMessage] = useState('');
-  const [couponLoading, setCouponLoading] = useState(false);
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
 
   // ── Success Confirmation ─────────────────────────────────────────────────────
@@ -420,50 +417,33 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     return Object.keys(errs).length === 0;
   };
 
-  const applyCouponByCode = async (code: string): Promise<boolean> => {
-    const clean = code.trim().toUpperCase();
-    if (!clean) return false;
-    setCouponLoading(true);
-    setCouponMessage('');
-    try {
-      const result = await couponsService.validateCoupon(
-        clean,
-        cartSubtotal,
-        currentUser?.id || null,
-        contactEmail || currentUser?.email || null
-      );
-      if (result.valid) {
-        setAppliedCoupon(result.coupon || { code: clean });
-        setCouponDiscount(result.discount);
-        setCouponCode(clean);
-        setCouponMessage(result.message || `Code ${clean} applied!`);
-        showNotification({ type: 'success', message: `Coupon applied: -₹${result.discount}` });
-        return true;
-      } else {
-        setAppliedCoupon(null);
-        setCouponDiscount(0);
-        setCouponMessage(result.message || 'Invalid coupon code.');
-        showNotification({ type: 'error', message: result.message || 'Invalid coupon code.' });
-        return false;
-      }
-    } catch {
-      setCouponMessage('Error applying coupon. Please try again.');
-      return false;
-    } finally {
-      setCouponLoading(false);
-    }
-  };
+  const {
+    couponCode,
+    setCouponCode,
+    appliedCoupons,
+    appliedCoupon,
+    couponDiscount,
+    couponMessage,
+    couponLoading,
+    attributionSource,
+    applyCouponByCode,
+    removeCoupon,
+    clearAllCoupons
+  } = useCartCoupons({
+    cart,
+    cartSubtotal,
+    customerId: currentUser?.id || null,
+    customerEmail: contactEmail || currentUser?.email || null,
+    showNotification
+  });
 
   const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
-    await applyCouponByCode(couponCode);
+    await applyCouponByCode(couponCode, 'manual');
   };
 
-  const handleRemoveCoupon = () => {
-    setAppliedCoupon(null);
-    setCouponDiscount(0);
-    setCouponCode('');
-    setCouponMessage('');
+  const handleRemoveCoupon = (code?: string) => {
+    removeCoupon(code);
   };
 
   const totalItemsCount = cart.reduce((acc, it) => acc + (it.quantity || 1), 0);
@@ -530,7 +510,15 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         discountAmount: couponDiscount,
         shippingAmount: shippingForTotal,
         totalAmount: finalPayable,
-        couponCode: appliedCoupon?.code,
+        couponCode: appliedCoupons.length > 0 ? appliedCoupons.map((c) => c.code).join('+') : appliedCoupon?.code,
+        appliedCoupons: appliedCoupons.map((c) => ({
+          code: c.code,
+          discount: c.discount,
+          eligibleAmount: c.eligibleAmount,
+          attributionSource: c.attributionSource
+        })),
+        attributionSource,
+        guestToken: getGuestCartToken(),
         // Extra metadata for server-side delivery fee validation
         deliveryDistanceKm: pincodeInfo?.distanceKm ?? null,
         deliveryPincodeInfo: pincodeInfo ? {
@@ -597,6 +585,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   deliveryEstimate: 'Estimated Dispatch: 24–48 Hours via BlueDart Air Express'
                 };
 
+                clearAllCoupons();
                 onClearBag();
                 setConfirmedOrder(orderReceipt);
                 try {
@@ -1120,7 +1109,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                     <span className="text-neutral-300">|</span>
                     <button
                       type="button"
-                      onClick={handleRemoveCoupon}
+                      onClick={() => handleRemoveCoupon()}
                       className="text-xs text-red-600 font-bold uppercase cursor-pointer"
                     >
                       Remove
@@ -1322,7 +1311,9 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         isOpen={isCouponModalOpen}
         onClose={() => setIsCouponModalOpen(false)}
         cartSubtotal={cartSubtotal}
+        cartItems={cart}
         appliedCoupon={appliedCoupon}
+        appliedCoupons={appliedCoupons}
         onApplyCoupon={applyCouponByCode}
         onRemoveCoupon={handleRemoveCoupon}
         customerId={currentUser?.id}

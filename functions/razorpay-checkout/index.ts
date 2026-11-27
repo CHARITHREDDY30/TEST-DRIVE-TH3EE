@@ -9,6 +9,9 @@ interface OrderItemInput {
   unitPrice: number;
   quantity: number;
   imageUrl?: string;
+  category?: string;
+  subcategory?: string;
+  universeId?: string;
 }
 
 interface CreateOrderPayload {
@@ -24,6 +27,9 @@ interface CreateOrderPayload {
   shippingAmount?: number;
   totalAmount: number;
   couponCode?: string;
+  appliedCoupons?: string[];
+  guestToken?: string;
+  attributionSource?: string;
   // Distance-based delivery validation fields
   deliveryDistanceKm?: number | null;
   deliveryPincodeInfo?: {
@@ -580,6 +586,54 @@ export default async function (req: Request): Promise<Response> {
     }
 
     // --------------------------------------------------------------------------
+    // ACTION: PUBLIC COUPONS (Returns ONLY active Public coupons — never Private)
+    // --------------------------------------------------------------------------
+    if (body.action === 'public-coupons') {
+      const { data: pubCoupons, error: pubErr } = await (client.database as any).rpc('get_public_available_coupons', {
+        p_items: Array.isArray(body.items) ? body.items : [],
+        p_subtotal: Number(body.subtotal) || 0,
+        p_customer_id: body.customerId || null,
+        p_customer_email: body.customerEmail ? String(body.customerEmail).trim().toLowerCase() : null,
+        p_guest_token: body.guestToken || null
+      });
+      if (pubErr) {
+        return new Response(
+          JSON.stringify({ success: false, coupons: [], error: pubErr.message }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ success: true, coupons: Array.isArray(pubCoupons) ? pubCoupons : [] }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // --------------------------------------------------------------------------
+    // ACTION: VALIDATE COUPON (Validates Public & Private codes server-side)
+    // --------------------------------------------------------------------------
+    if (body.action === 'validate-coupon') {
+      const { data: valRes, error: valErr } = await (client.database as any).rpc('validate_coupon_for_cart', {
+        p_coupon_code: String(body.couponCode || ''),
+        p_items: Array.isArray(body.items) ? body.items : [],
+        p_subtotal: Number(body.subtotal) || 0,
+        p_customer_id: body.customerId || null,
+        p_customer_email: body.customerEmail ? String(body.customerEmail).trim().toLowerCase() : null,
+        p_guest_token: body.guestToken || null,
+        p_already_applied_codes: Array.isArray(body.alreadyAppliedCodes) ? body.alreadyAppliedCodes : []
+      });
+      if (valErr) {
+        return new Response(
+          JSON.stringify({ valid: false, error: valErr.message || 'Validation failed' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify(valRes || { valid: false, error: 'Invalid coupon code.' }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // --------------------------------------------------------------------------
     // ACTION: CREATE ORDER (Client-Initiated Checkout Flow)
     // --------------------------------------------------------------------------
     if (body.action === 'create-order') {
@@ -616,7 +670,7 @@ export default async function (req: Request): Promise<Response> {
         (sum, it) => sum + (Number(it.unitPrice) || 0) * (Number(it.quantity) || 1),
         0
       );
-      const discount = Number(payload.discountAmount) || 0;
+      const clientDiscount = Number(payload.discountAmount) || 0;
       const clientShipping = Number(payload.shippingAmount) || 0;
 
       // ── Server-side PIN code distance resolution & delivery fee validation ────
@@ -662,14 +716,6 @@ export default async function (req: Request): Promise<Response> {
       }
 
       const shipping = serverExpectedShipping;
-      const expectedTotal = Math.max(0, calculatedSubtotal - discount + shipping);
-
-      if (Math.abs(expectedTotal - payload.totalAmount) > 1) {
-        return new Response(
-          JSON.stringify({ error: 'Price mismatch detected. Please review your cart.' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
-      }
 
       const orderNumber = `TH3EE-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
       const reservationExpiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
@@ -680,7 +726,7 @@ export default async function (req: Request): Promise<Response> {
 
       const orderId = crypto.randomUUID();
 
-      // Validate and resolve customer_id to ensure foreign key integrity
+      // Validate and resolve customer_id BEFORE coupon validation so customer limits apply accurately
       let validCustomerId: string | null = null;
       if (payload.customerId) {
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.customerId);
@@ -715,18 +761,44 @@ export default async function (req: Request): Promise<Response> {
         }
       }
 
-      // Pre-validate coupon if supplied (Ensure not already redeemed by this account)
-      if (payload.couponCode) {
-        try {
-          const { data: couponCheck, error: cErr } = await (client.database as any).rpc('validate_coupon_for_customer', {
-            p_coupon_code: payload.couponCode,
+      // ── Authoritative Server-Side Coupon Validation & Discount Calculation ─────
+      // Supports single couponCode or stacked appliedCoupons; never trusts client discountAmount.
+      const normalizedCodes: string[] = Array.isArray(payload.appliedCoupons) && payload.appliedCoupons.length > 0
+        ? payload.appliedCoupons.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean)
+        : (payload.couponCode
+            ? String(payload.couponCode).split(',').map((c) => c.trim().toUpperCase()).filter(Boolean)
+            : []);
+
+      let serverDiscount = 0;
+      let totalEligibleAmount = calculatedSubtotal;
+      const couponBreakdown: Record<string, { discount: number; eligibleAmount: number }> = {};
+
+      if (normalizedCodes.length > 0) {
+        const verifiedCodes: string[] = [];
+        const rpcItems = payload.items.map((it) => ({
+          product_id: it.productId || '',
+          sku: it.sku || '',
+          quantity: Number(it.quantity) || 1,
+          unit_price: Number(it.unitPrice) || 0,
+          category: it.category || '',
+          subcategory: it.subcategory || '',
+          universe_id: it.universeId || ''
+        }));
+
+        let firstEligibleAmount: number | null = null;
+        for (const code of normalizedCodes) {
+          const { data: couponCheck, error: cErr } = await (client.database as any).rpc('validate_coupon_for_cart', {
+            p_coupon_code: code,
+            p_items: rpcItems,
             p_subtotal: calculatedSubtotal,
             p_customer_id: validCustomerId,
-            p_customer_email: payload.customerEmail ? payload.customerEmail.trim().toLowerCase() : null
+            p_customer_email: payload.customerEmail ? payload.customerEmail.trim().toLowerCase() : null,
+            p_guest_token: payload.guestToken || null,
+            p_already_applied_codes: verifiedCodes
           });
 
-          if (cErr || (couponCheck && !couponCheck.valid)) {
-            const errMsg = couponCheck?.error || cErr?.message || "Invalid coupon code";
+          if (cErr || !couponCheck || !couponCheck.valid) {
+            const errMsg = couponCheck?.error || cErr?.message || `Invalid coupon code: ${code}`;
             return new Response(
               JSON.stringify({
                 error: errMsg,
@@ -735,15 +807,44 @@ export default async function (req: Request): Promise<Response> {
               { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
             );
           }
-        } catch (cpErr: any) {
-          console.warn('Coupon pre-validation note:', cpErr);
+
+          const codeDisc = Number(couponCheck.discount_amount || 0);
+          const codeElig = Number(couponCheck.eligible_amount ?? calculatedSubtotal);
+          if (firstEligibleAmount === null) firstEligibleAmount = codeElig;
+          serverDiscount += codeDisc;
+          couponBreakdown[code] = { discount: codeDisc, eligibleAmount: codeElig };
+          verifiedCodes.push(code);
         }
+
+        serverDiscount = Math.min(calculatedSubtotal, Math.round(serverDiscount));
+        if (firstEligibleAmount !== null) {
+          totalEligibleAmount = firstEligibleAmount;
+        }
+      }
+
+      if (Math.abs(serverDiscount - clientDiscount) > 1) {
+        return new Response(
+          JSON.stringify({
+            error: `Discount mismatch detected. Expected ₹${serverDiscount}. Please re-apply your coupon and try again.`
+          }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const discount = serverDiscount;
+      const expectedTotal = Math.max(0, calculatedSubtotal - discount + shipping);
+
+      if (Math.abs(expectedTotal - payload.totalAmount) > 1) {
+        return new Response(
+          JSON.stringify({ error: 'Price mismatch detected. Please review your cart.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
       }
 
       // 1. Insert order into InsForge Database
       const shippingAddressWithDelivery = {
         ...payload.shippingAddress,
-        // Store delivery metadata for admin reference
+        // Store delivery & coupon attribution metadata for server-side commit
         _delivery_distance_km: clientDistanceKm ?? null,
         _delivery_pricing_basis: calculatedSubtotal >= FREE_DELIVERY_THRESHOLD
           ? `Free delivery threshold (subtotal >= ₹${FREE_DELIVERY_THRESHOLD})`
@@ -751,7 +852,11 @@ export default async function (req: Request): Promise<Response> {
             ? `${serverPinLookup?.distanceType === 'estimated' ? 'Estimated' : 'Road'} distance ${clientDistanceKm}km from Tirupati, AP`
             : 'Unavailable',
         _delivery_pincode_district: serverPinLookup?.district ?? payload.deliveryPincodeInfo?.district ?? null,
-        _delivery_pincode_state: serverPinLookup?.state ?? payload.deliveryPincodeInfo?.state ?? null
+        _delivery_pincode_state: serverPinLookup?.state ?? payload.deliveryPincodeInfo?.state ?? null,
+        _guest_token: payload.guestToken || null,
+        _coupon_attribution_source: payload.attributionSource || null,
+        _coupon_eligible_amount: normalizedCodes.length > 0 ? totalEligibleAmount : null,
+        _coupon_breakdown: normalizedCodes.length > 0 ? couponBreakdown : null
       };
 
       const orderRow = {
@@ -768,7 +873,7 @@ export default async function (req: Request): Promise<Response> {
         total_amount: expectedTotal,
         order_status: 'pending',
         payment_status: 'pending',
-        coupon_code: payload.couponCode || null,
+        coupon_code: normalizedCodes.length > 0 ? normalizedCodes.join(', ') : null,
         reservation_expires_at: reservationExpiresAt,
         admin_notes: itemsSummary,
         created_at: new Date().toISOString(),

@@ -5,6 +5,7 @@ import type { AuthUser } from '../../types/auth';
 import { resolveProductImageUrl, handleImageLoadError } from '../../lib/r2';
 import { couponsService } from '../../services/coupons.service';
 import { CouponSelectorModal } from '../coupons/CouponSelectorModal';
+import { useCartCoupons } from '../../hooks/useCartCoupons';
 
 interface BagViewProps {
   cart: CartItem[];
@@ -37,61 +38,35 @@ export const BagView: React.FC<BagViewProps> = ({
   onOpenAuthModal,
   onShareItem
 }) => {
-  const [couponCode, setCouponCode] = useState('');
-  const [appliedCoupon, setAppliedCoupon] = useState<any>(null);
-  const [couponDiscount, setCouponDiscount] = useState(0);
-  const [couponMessage, setCouponMessage] = useState('');
-  const [couponLoading, setCouponLoading] = useState(false);
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
+  const {
+    couponCode,
+    setCouponCode,
+    appliedCoupons,
+    appliedCoupon,
+    couponDiscount,
+    couponMessage,
+    couponLoading,
+    applyCouponByCode,
+    removeCoupon
+  } = useCartCoupons({
+    cart,
+    cartSubtotal,
+    customerId: currentUser?.id || null,
+    customerEmail: currentUser?.email || null,
+    showNotification
+  });
 
   const totalItemsCount = cart.reduce((acc, it) => acc + (it.quantity || 1), 0);
   const finalTotal = Math.max(0, cartSubtotal - couponDiscount);
 
-  const applyCouponByCode = async (code: string): Promise<boolean> => {
-    const clean = code.trim().toUpperCase();
-    if (!clean) return false;
-    setCouponLoading(true);
-    setCouponMessage('');
-    try {
-      const result = await couponsService.validateCoupon(
-        clean,
-        cartSubtotal,
-        currentUser?.id || null,
-        currentUser?.email || null
-      );
-      if (result.valid) {
-        setAppliedCoupon(result.coupon || { code: clean });
-        setCouponDiscount(result.discount);
-        setCouponCode(clean);
-        setCouponMessage(result.message || `Code ${clean} applied!`);
-        showNotification({ type: 'success', message: `Coupon ${clean} applied!` });
-        return true;
-      } else {
-        setAppliedCoupon(null);
-        setCouponDiscount(0);
-        setCouponMessage(result.message || 'Invalid coupon code.');
-        showNotification({ type: 'error', message: result.message || 'Invalid coupon code.' });
-        return false;
-      }
-    } catch {
-      setCouponMessage('Error applying coupon. Please try again.');
-      return false;
-    } finally {
-      setCouponLoading(false);
-    }
-  };
-
   const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
-    await applyCouponByCode(couponCode);
+    await applyCouponByCode(couponCode, 'manual');
   };
 
-  const handleRemoveCoupon = () => {
-    setAppliedCoupon(null);
-    setCouponDiscount(0);
-    setCouponCode('');
-    setCouponMessage('');
-    showNotification({ type: 'info', message: 'Coupon removed' });
+  const handleRemoveCoupon = (code?: string) => {
+    removeCoupon(code);
   };
 
   if (cart.length === 0) {
@@ -399,7 +374,7 @@ export const BagView: React.FC<BagViewProps> = ({
                     <span className="text-neutral-300">|</span>
                     <button
                       type="button"
-                      onClick={handleRemoveCoupon}
+                      onClick={() => handleRemoveCoupon()}
                       className="text-xs text-red-600 hover:underline font-bold uppercase cursor-pointer"
                     >
                       Remove
@@ -537,7 +512,9 @@ export const BagView: React.FC<BagViewProps> = ({
         isOpen={isCouponModalOpen}
         onClose={() => setIsCouponModalOpen(false)}
         cartSubtotal={cartSubtotal}
+        cartItems={cart}
         appliedCoupon={appliedCoupon}
+        appliedCoupons={appliedCoupons}
         onApplyCoupon={applyCouponByCode}
         onRemoveCoupon={handleRemoveCoupon}
         customerId={currentUser?.id}

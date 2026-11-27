@@ -1,89 +1,106 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { couponsService, type Coupon } from '../../services/coupons.service';
+import React, { useState, useEffect, useMemo } from 'react';
+import { motion } from 'motion/react';
+import { couponsService, type PublicAvailableCoupon } from '../../services/coupons.service';
+import type { CartItem } from '../../types/store';
+import type { AppliedCouponEntry, CouponAttributionSource } from '../../hooks/useCartCoupons';
 
 interface CouponSelectorModalProps {
   isOpen: boolean;
   onClose: () => void;
   cartSubtotal: number;
+  cartItems?: CartItem[];
   appliedCoupon: any;
-  onApplyCoupon: (code: string) => Promise<boolean>;
-  onRemoveCoupon: () => void;
+  appliedCoupons?: AppliedCouponEntry[];
+  onApplyCoupon: (code: string, source?: CouponAttributionSource) => Promise<boolean>;
+  onRemoveCoupon: (code?: string) => void;
   customerId?: string | null;
   customerEmail?: string | null;
 }
-
-// Fallback baseline coupons ensuring customers always see known active promotions even if offline
-const BASELINE_COUPONS: Coupon[] = [
-  {
-    id: 'c-bunny',
-    code: 'BUNNY',
-    description: 'Happy Bunny Special — 30% OFF on drops above ₹1,000',
-    discountType: 'percentage',
-    discountValue: 30,
-    minimumOrderAmount: 1000,
-    usageCount: 0,
-    isActive: true,
-    canStack: false
-  },
-  {
-    id: 'c-chandu',
-    code: 'CHANDU',
-    description: 'Happy Chandu Special — 20% OFF on drops above ₹500',
-    discountType: 'percentage',
-    discountValue: 20,
-    minimumOrderAmount: 500,
-    usageCount: 0,
-    isActive: true,
-    canStack: false
-  }
-];
 
 export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
   isOpen,
   onClose,
   cartSubtotal,
+  cartItems = [],
   appliedCoupon,
+  appliedCoupons = [],
   onApplyCoupon,
   onRemoveCoupon,
+  customerId,
+  customerEmail
 }) => {
-  const [coupons, setCoupons] = useState<Coupon[]>(BASELINE_COUPONS);
+  const [offers, setOffers] = useState<PublicAvailableCoupon[]>([]);
+  const [offersLoading, setOffersLoading] = useState(false);
   const [manualCode, setManualCode] = useState('');
   const [loadingCode, setLoadingCode] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Fetch live coupons from backend
   useEffect(() => {
     if (!isOpen) return;
+    let active = true;
     setErrorMessage('');
-    couponsService.getCoupons().then((list) => {
-      if (Array.isArray(list) && list.length > 0) {
-        // Merge with baseline without duplicate codes
-        const merged = [...list];
-        for (const base of BASELINE_COUPONS) {
-          if (!merged.some((c) => c.code.toUpperCase() === base.code.toUpperCase())) {
-            merged.push(base);
-          }
-        }
-        setCoupons(merged.filter((c) => c.isActive !== false));
-      } else {
-        setCoupons(BASELINE_COUPONS);
+    setOffersLoading(true);
+    couponsService
+      .getPublicAvailableCoupons({
+        items: cartItems,
+        subtotal: cartSubtotal,
+        customerId: customerId || null,
+        customerEmail: customerEmail || null
+      })
+      .then((list) => {
+        if (!active) return;
+        setOffers(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (active) setOffers([]);
+      })
+      .finally(() => {
+        if (active) setOffersLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, cartSubtotal, customerId, customerEmail, cartItems]);
+
+  const appliedCodesSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const c of appliedCoupons) {
+      if (c?.code) s.add(c.code.toUpperCase());
+    }
+    if (appliedCoupon?.code) {
+      for (const part of String(appliedCoupon.code).split('+')) {
+        const clean = part.trim().toUpperCase();
+        if (clean) s.add(clean);
       }
-    }).catch(() => {
-      setCoupons(BASELINE_COUPONS);
-    });
-  }, [isOpen]);
+    }
+    return s;
+  }, [appliedCoupons, appliedCoupon]);
+
+  const visibleOffers = useMemo(() => {
+    // Show applicable public offers, plus locked offers ONLY when configured with showLockedOffer=true and minimum threshold shortfall > 0
+    return offers.filter(
+      (c) => c.isEligible || (c.showLockedOffer && c.shortfallAmount > 0 && c.eligibleAmount > 0) ||
+        (c.showLockedOffer && c.shortfallAmount > 0 && c.applicabilityType === 'all')
+    );
+  }, [offers]);
+
+  const eligibleOffersCount = useMemo(
+    () => visibleOffers.filter((c) => c.isEligible).length,
+    [visibleOffers]
+  );
 
   if (!isOpen) return null;
 
-  const handleApply = async (codeToApply: string) => {
+  const handleApply = async (codeToApply: string, source: CouponAttributionSource) => {
     const clean = codeToApply.trim().toUpperCase();
     if (!clean) return;
     setLoadingCode(clean);
     setErrorMessage('');
     try {
-      const success = await onApplyCoupon(clean);
+      const success = await onApplyCoupon(clean, source);
       if (success) {
+        setManualCode('');
         onClose();
       } else {
         setErrorMessage(`Coupon "${clean}" could not be applied. Check order conditions.`);
@@ -95,13 +112,19 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
     }
   };
 
-  const calculateDiscount = (coupon: Coupon) => {
-    if (cartSubtotal < (coupon.minimumOrderAmount || 0)) return 0;
-    if (coupon.discountType === 'percentage') {
-      const disc = Math.round((cartSubtotal * coupon.discountValue) / 100);
-      return coupon.maximumDiscount ? Math.min(disc, coupon.maximumDiscount) : disc;
+  const renderApplicabilityNote = (coupon: PublicAvailableCoupon) => {
+    if (coupon.applicabilityType === 'products' && coupon.allowedProductNames && coupon.allowedProductNames.length > 0) {
+      const preview = coupon.allowedProductNames.slice(0, 2).join(', ');
+      const extra = coupon.allowedProductNames.length > 2 ? ` +${coupon.allowedProductNames.length - 2} more` : '';
+      return `Applies to: ${preview}${extra}`;
     }
-    return Math.min(coupon.discountValue, cartSubtotal);
+    if (coupon.applicabilityType === 'categories' && coupon.allowedCategoryNames && coupon.allowedCategoryNames.length > 0) {
+      return `Categories: ${coupon.allowedCategoryNames.join(', ')}`;
+    }
+    if (coupon.applicabilityType === 'all') {
+      return 'Valid for all catalog drops';
+    }
+    return 'Selected catalog items';
   };
 
   return (
@@ -145,7 +168,7 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1">
-          {/* Manual Input Field (Myntra-style) */}
+          {/* Manual Input Field (Public & Private codes supported via backend validation) */}
           <div className="space-y-1.5">
             <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 block">
               Have an Exclusive Code?
@@ -161,7 +184,7 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
               <button
                 type="button"
                 disabled={!manualCode.trim() || loadingCode === manualCode.trim().toUpperCase()}
-                onClick={() => handleApply(manualCode)}
+                onClick={() => handleApply(manualCode, 'manual')}
                 className="px-4 py-2.5 bg-neutral-900 text-white text-xs font-bold uppercase tracking-wider hover:bg-[#E51E2B] transition-colors disabled:opacity-40 cursor-pointer shrink-0"
               >
                 {loadingCode === manualCode.trim().toUpperCase() ? '...' : 'Apply'}
@@ -172,150 +195,205 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
             )}
           </div>
 
-          {/* Currently Applied Coupon Bar */}
-          {appliedCoupon && (
-            <div className="p-3 bg-emerald-50 border border-emerald-300 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2">
-                <div className="w-5 h-5 bg-emerald-600 text-white rounded-full flex items-center justify-center shrink-0">
-                  <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
+          {/* Currently Applied Coupon(s) Bar */}
+          {appliedCoupons.length > 0 ? (
+            <div className="space-y-2">
+              {appliedCoupons.map((entry) => (
+                <div
+                  key={entry.code}
+                  className="p-3 bg-emerald-50 border border-emerald-300 flex items-center justify-between text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="w-5 h-5 bg-emerald-600 text-white rounded-full flex items-center justify-center shrink-0">
+                      <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    </div>
+                    <div>
+                      <span className="font-extrabold text-emerald-900 uppercase tracking-wider">
+                        {entry.code}
+                      </span>
+                      <span className="text-emerald-700 font-bold ml-2">
+                        Applied (-₹{entry.discount.toLocaleString('en-IN')})
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRemoveCoupon(entry.code);
+                      setErrorMessage('');
+                    }}
+                    className="text-[11px] font-bold uppercase text-red-600 hover:underline cursor-pointer"
+                  >
+                    Remove
+                  </button>
                 </div>
-                <div>
-                  <span className="font-extrabold text-emerald-900 uppercase tracking-wider">
-                    {appliedCoupon.code}
-                  </span>
-                  <span className="text-emerald-700 font-bold ml-2">Applied</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onRemoveCoupon();
-                  setErrorMessage('');
-                }}
-                className="text-[11px] font-bold uppercase text-red-600 hover:underline cursor-pointer"
-              >
-                Remove
-              </button>
+              ))}
             </div>
+          ) : (
+            appliedCoupon && (
+              <div className="p-3 bg-emerald-50 border border-emerald-300 flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2">
+                  <div className="w-5 h-5 bg-emerald-600 text-white rounded-full flex items-center justify-center shrink-0">
+                    <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                  </div>
+                  <div>
+                    <span className="font-extrabold text-emerald-900 uppercase tracking-wider">
+                      {appliedCoupon.code}
+                    </span>
+                    <span className="text-emerald-700 font-bold ml-2">Applied</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRemoveCoupon();
+                    setErrorMessage('');
+                  }}
+                  className="text-[11px] font-bold uppercase text-red-600 hover:underline cursor-pointer"
+                >
+                  Remove
+                </button>
+              </div>
+            )
           )}
 
-          {/* Available Coupons List */}
+          {/* Available Public Offers List */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h4 className="text-[11px] font-black uppercase tracking-wider text-neutral-900">
-                Available Offers ({coupons.length})
+                Available Offers ({eligibleOffersCount})
               </h4>
               <span className="text-[10px] text-neutral-400 uppercase">
                 Tap to Apply
               </span>
             </div>
 
-            <div className="space-y-3">
-              {coupons.map((coupon) => {
-                const isCurrent = appliedCoupon?.code?.toUpperCase() === coupon.code.toUpperCase();
-                const minReq = coupon.minimumOrderAmount || 0;
-                const isEligible = cartSubtotal >= minReq;
-                const savings = calculateDiscount(coupon);
-                const shortfall = minReq - cartSubtotal;
+            {offersLoading ? (
+              <div className="p-6 text-center text-xs text-neutral-400 border border-neutral-200">
+                Checking available offers for your bag...
+              </div>
+            ) : visibleOffers.length === 0 ? (
+              <div className="p-5 text-center text-[11px] text-neutral-500 border border-dashed border-neutral-300 bg-neutral-50">
+                No public offers match your current bag. Have a promo code? Enter it above.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {visibleOffers.map((coupon) => {
+                  const isCurrent = appliedCodesSet.has(coupon.code.toUpperCase());
+                  const minReq = coupon.minimumOrderAmount || 0;
+                  const isEligible = coupon.isEligible;
+                  const savings = coupon.savingsAmount || 0;
+                  const shortfall = coupon.shortfallAmount || 0;
 
-                return (
-                  <div
-                    key={coupon.id || coupon.code}
-                    className={`relative p-3.5 border transition-all ${
-                      isCurrent
-                        ? 'border-emerald-500 bg-emerald-50/50'
-                        : isEligible
-                        ? 'border-neutral-300 hover:border-neutral-900 bg-white'
-                        : 'border-neutral-200 bg-neutral-50/70 opacity-80'
-                    }`}
-                  >
-                    {/* Top Row: Coupon Code Badge & Apply Action */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-neutral-100 border border-dashed border-neutral-400 text-neutral-900 text-xs font-black uppercase tracking-wider">
-                          <span>{coupon.code}</span>
-                          <span className="text-[10px] font-bold text-[#E51E2B]">
-                            {coupon.discountType === 'percentage'
-                              ? `${coupon.discountValue}% OFF`
-                              : `₹${coupon.discountValue} OFF`}
-                          </span>
+                  return (
+                    <div
+                      key={coupon.id || coupon.code}
+                      className={`relative p-3.5 border transition-all ${
+                        isCurrent
+                          ? 'border-emerald-500 bg-emerald-50/50'
+                          : isEligible
+                          ? 'border-neutral-300 hover:border-neutral-900 bg-white'
+                          : 'border-neutral-200 bg-neutral-50/70 opacity-85'
+                      }`}
+                    >
+                      {/* Top Row: Coupon Code Badge & Apply Action */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-neutral-100 border border-dashed border-neutral-400 text-neutral-900 text-xs font-black uppercase tracking-wider">
+                            <span>{coupon.code}</span>
+                            <span className="text-[10px] font-bold text-[#E51E2B]">
+                              {coupon.discountType === 'percentage'
+                                ? `${coupon.discountValue}% OFF`
+                                : `₹${coupon.discountValue} OFF`}
+                            </span>
+                            {coupon.canStack && (
+                              <span className="text-[9px] px-1 py-0.5 bg-neutral-800 text-white font-bold">
+                                STACKABLE
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Description */}
+                          {coupon.description && (
+                            <p className="text-[11px] text-neutral-700 font-bold mt-1.5 leading-snug">
+                              {coupon.description}
+                            </p>
+                          )}
                         </div>
 
-                        {/* Description */}
-                        {coupon.description && (
-                          <p className="text-[11px] text-neutral-700 font-bold mt-1.5 leading-snug">
-                            {coupon.description}
-                          </p>
-                        )}
-                      </div>
-
-                      {/* Action Button */}
-                      <div className="shrink-0">
-                        {isCurrent ? (
-                          <button
-                            type="button"
-                            onClick={onRemoveCoupon}
-                            className="px-3 py-1.5 bg-neutral-200 hover:bg-neutral-300 text-neutral-800 text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors"
-                          >
-                            Remove
-                          </button>
-                        ) : isEligible ? (
-                          <button
-                            type="button"
-                            disabled={loadingCode === coupon.code}
-                            onClick={() => handleApply(coupon.code)}
-                            className="px-3.5 py-1.5 bg-neutral-900 hover:bg-[#E51E2B] text-white text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors shadow-xs"
-                          >
-                            {loadingCode === coupon.code ? '...' : 'Apply'}
-                          </button>
-                        ) : (
-                          <span className="px-2.5 py-1 bg-neutral-200 text-neutral-500 text-[9px] font-bold uppercase tracking-wider inline-block">
-                            Locked
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Savings or Condition Details (Myntra-style) */}
-                    <div className="mt-2.5 pt-2 border-t border-neutral-200/60 text-[10px]">
-                      {isEligible ? (
-                        <div className="flex items-center gap-1 text-emerald-700 font-bold">
-                          <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                            <polyline points="20 6 9 17 4 12" />
-                          </svg>
-                          <span>Save ₹{savings.toLocaleString('en-IN')} on this order!</span>
-                          {minReq > 0 && (
-                            <span className="text-neutral-400 font-normal ml-auto">
-                              (Min: ₹{minReq.toLocaleString('en-IN')})
+                        {/* Action Button */}
+                        <div className="shrink-0">
+                          {isCurrent ? (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveCoupon(coupon.code)}
+                              className="px-3 py-1.5 bg-neutral-200 hover:bg-neutral-300 text-neutral-800 text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors"
+                            >
+                              Remove
+                            </button>
+                          ) : isEligible ? (
+                            <button
+                              type="button"
+                              disabled={loadingCode === coupon.code}
+                              onClick={() => handleApply(coupon.code, 'public_modal')}
+                              className="px-3.5 py-1.5 bg-neutral-900 hover:bg-[#E51E2B] text-white text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors shadow-xs"
+                            >
+                              {loadingCode === coupon.code ? '...' : 'Apply'}
+                            </button>
+                          ) : (
+                            <span className="px-2.5 py-1 bg-neutral-200 text-neutral-500 text-[9px] font-bold uppercase tracking-wider inline-block">
+                              Locked
                             </span>
                           )}
                         </div>
-                      ) : (
-                        <div className="flex items-center justify-between text-neutral-500">
-                          <span className="text-amber-700 font-bold">
-                            Add items worth ₹{shortfall.toLocaleString('en-IN')} more to unlock
-                          </span>
-                          <span className="font-mono text-neutral-400">
-                            Min: ₹{minReq.toLocaleString('en-IN')}
-                          </span>
-                        </div>
-                      )}
+                      </div>
 
-                      {/* Terms notes */}
-                      <div className="flex flex-wrap gap-2 text-neutral-400 text-[9px] mt-1.5">
-                        <span>• 1 use per patron</span>
-                        {coupon.maximumDiscount && (
-                          <span>• Max discount ₹{coupon.maximumDiscount}</span>
+                      {/* Savings or Locked Condition Details */}
+                      <div className="mt-2.5 pt-2 border-t border-neutral-200/60 text-[10px]">
+                        {isEligible ? (
+                          <div className="flex items-center gap-1 text-emerald-700 font-bold">
+                            <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                              <polyline points="20 6 9 17 4 12" />
+                            </svg>
+                            <span>Save ₹{savings.toLocaleString('en-IN')} on this order!</span>
+                            {minReq > 0 && (
+                              <span className="text-neutral-400 font-normal ml-auto">
+                                (Min: ₹{minReq.toLocaleString('en-IN')})
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between text-neutral-500">
+                            <span className="text-amber-700 font-bold">
+                              Add items worth ₹{shortfall.toLocaleString('en-IN')} more to unlock
+                            </span>
+                            <span className="font-mono text-neutral-400">
+                              Min: ₹{minReq.toLocaleString('en-IN')}
+                            </span>
+                          </div>
                         )}
-                        <span>• Valid for all catalog drops</span>
+
+                        {/* Terms notes */}
+                        <div className="flex flex-wrap gap-2 text-neutral-400 text-[9px] mt-1.5">
+                          <span>
+                            • {coupon.maximumUsagePerCustomer ? `Max ${coupon.maximumUsagePerCustomer} use(s)/customer` : 'Multi-use eligible'}
+                          </span>
+                          {coupon.isFirstOrderOnly && <span>• First order only</span>}
+                          {coupon.maximumDiscount && (
+                            <span>• Max discount ₹{coupon.maximumDiscount}</span>
+                          )}
+                          <span>• {renderApplicabilityNote(coupon)}</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 

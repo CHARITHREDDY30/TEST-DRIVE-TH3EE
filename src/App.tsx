@@ -70,6 +70,9 @@ import { DeliveryPartnerView } from './components/delivery/DeliveryPartnerView';
 import { AdminOrdersManager } from './components/admin/AdminOrdersManager';
 import { AdminLoyaltyManager } from './components/admin/AdminLoyaltyManager';
 import { AdminAnalyticsDashboard } from './components/admin/AdminAnalyticsDashboard';
+import { AdminCouponsManager } from './components/admin/AdminCouponsManager';
+import { useCartCoupons } from './hooks/useCartCoupons';
+import { getGuestCartToken } from './services/cart.service';
 import { VerifyPassView } from './components/loyalty/VerifyPassView';
 import { ShareProductModal } from './components/common/ShareProductModal';
 import { CustomDtfView } from './components/pages/CustomDtfView';
@@ -1114,10 +1117,25 @@ export default function App() {
         url.searchParams.delete("insforge_error");
         window.history.replaceState({}, "", url.pathname + (url.search || ""));
       }
+
+      // Promotional link detection (?coupon=CODE)
+      const promoCoupon = params.get("coupon");
+      if (promoCoupon && promoCoupon.trim()) {
+        const cleanCode = promoCoupon.trim().toUpperCase();
+        couponsService.savePendingPromoCode(cleanCode);
+        couponsService.trackPromotionalLinkVisit(cleanCode, window.location.pathname, currentUserId);
+        showNotification({
+          type: "info",
+          message: `Promotional code ${cleanCode} captured — will be validated at checkout.`
+        });
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("coupon");
+        window.history.replaceState({}, "", cleanUrl.pathname + (cleanUrl.search || ""));
+      }
     } catch (e) {
       console.warn("Auth link param detection notice:", e);
     }
-  }, [showNotification]);
+  }, [showNotification, currentUserId]);
 
   const handleSignOut = async function() {
     await authService.signOut();
@@ -4753,12 +4771,27 @@ function ShoppingBagDrawer({
 
   const [addressErrors, setAddressErrors] = useState<Record<string, string>>({});
   const [showAddressForm, setShowAddressForm] = useState(true);
-  const [couponCode, setCouponCode] = useState("");
-  const [appliedCoupon, setAppliedCoupon] = useState<any>(null);
-  const [couponDiscount, setCouponDiscount] = useState(0);
-  const [couponMessage, setCouponMessage] = useState("");
-  const [couponLoading, setCouponLoading] = useState(false);
   const [isCouponOpen, setIsCouponOpen] = useState(false);
+  const {
+    couponCode,
+    setCouponCode,
+    appliedCoupons,
+    appliedCoupon,
+    couponDiscount,
+    couponMessage,
+    setCouponMessage,
+    couponLoading,
+    attributionSource,
+    applyCouponByCode,
+    removeCoupon,
+    clearAllCoupons
+  } = useCartCoupons({
+    cart,
+    cartSubtotal,
+    customerId: currentUser?.id || null,
+    customerEmail: currentUser?.email || null,
+    showNotification
+  });
   const [drawerPinState, setDrawerPinState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [drawerPinInfo, setDrawerPinInfo] = useState<any>(null);
   const [drawerPinError, setDrawerPinError] = useState('');
@@ -4825,31 +4858,11 @@ function ShoppingBagDrawer({
 
   const handleApplyCoupon = async function() {
     if (!couponCode.trim()) return;
-    setCouponLoading(true);
-    setCouponMessage("");
-    const result = await couponsService.validateCoupon(
-      couponCode, 
-      cartSubtotal, 
-      currentUser?.id || null, 
-      currentUser?.email || null
-    );
-    setCouponLoading(false);
-    if (result.valid) {
-      setAppliedCoupon(result.coupon || { code: couponCode.trim().toUpperCase() });
-      setCouponDiscount(result.discount);
-      setCouponMessage(result.message);
-    } else {
-      setAppliedCoupon(null);
-      setCouponDiscount(0);
-      setCouponMessage(result.message || "Invalid coupon code");
-    }
+    await applyCouponByCode(couponCode, 'manual');
   };
 
-  const handleRemoveCoupon = function() {
-    setAppliedCoupon(null);
-    setCouponDiscount(0);
-    setCouponCode("");
-    setCouponMessage("");
+  const handleRemoveCoupon = function(code?: string) {
+    removeCoupon(code);
   };
 
   const handleAddressChange = function(field: string, val: string) {
@@ -4971,7 +4984,17 @@ function ShoppingBagDrawer({
         itemsSummary: itemsSummary,
         subtotal: cartSubtotal,
         discountAmount: couponDiscount,
-        couponCode: appliedCoupon ? appliedCoupon.code : undefined,
+        couponCode: appliedCoupons.length > 0 ? appliedCoupons.map(function(c) { return c.code; }).join('+') : (appliedCoupon ? appliedCoupon.code : undefined),
+        appliedCoupons: appliedCoupons.map(function(c) {
+          return {
+            code: c.code,
+            discount: c.discount,
+            eligibleAmount: c.eligibleAmount,
+            attributionSource: c.attributionSource
+          };
+        }),
+        attributionSource: attributionSource,
+        guestToken: getGuestCartToken(),
         shippingAmount: effectiveDrawerDeliveryCharge ?? 0,
         totalAmount: finalCartTotal,
         paymentStatus: 'pending',
@@ -4987,6 +5010,7 @@ function ShoppingBagDrawer({
       });
 
       // Clear shopping bag ONLY AFTER order has been successfully saved by backend
+      clearAllCoupons();
       if (onClearBag) {
         onClearBag();
       }
@@ -5082,7 +5106,17 @@ function ShoppingBagDrawer({
         discountAmount: couponDiscount,
         shippingAmount: effectiveDrawerDeliveryCharge ?? 0,
         totalAmount: finalCartTotal,
-        couponCode: appliedCoupon?.code,
+        couponCode: appliedCoupons.length > 0 ? appliedCoupons.map(function(c) { return c.code; }).join('+') : appliedCoupon?.code,
+        appliedCoupons: appliedCoupons.map(function(c) {
+          return {
+            code: c.code,
+            discount: c.discount,
+            eligibleAmount: c.eligibleAmount,
+            attributionSource: c.attributionSource
+          };
+        }),
+        attributionSource: attributionSource,
+        guestToken: getGuestCartToken(),
         deliveryDistanceKm: drawerPinInfo?.distanceKm ?? null,
         deliveryPincodeInfo: drawerPinInfo ? {
           district: drawerPinInfo.district,
@@ -5120,6 +5154,7 @@ function ShoppingBagDrawer({
               });
 
               if (verifyRes.verified) {
+                clearAllCoupons();
                 if (onClearBag) {
                   onClearBag();
                 }
@@ -5524,7 +5559,7 @@ function ShoppingBagDrawer({
                         </span>
                         <button
                           type="button"
-                          onClick={handleRemoveCoupon}
+                          onClick={function() { handleRemoveCoupon(); }}
                           className="text-[10px] font-bold text-red-600 uppercase hover:underline"
                         >
                           Remove
@@ -5819,21 +5854,6 @@ function SecretAtelierAdminView({
   const [simSubtotal, setSimSubtotal] = useState("499");
   const [simResult, setSimResult] = useState<any>(null);
 
-  const [couponsList, setCouponsList] = useState<any[]>([]);
-  const [couponsLoading, setCouponsLoading] = useState(false);
-  const [isCreatingCoupon, setIsCreatingCoupon] = useState(false);
-  const [newCoupon, setNewCoupon] = useState({
-    code: '',
-    description: '',
-    discountType: 'percentage' as 'percentage' | 'fixed',
-    discountValue: 10,
-    minimumOrderAmount: 0,
-    maximumDiscount: 500,
-    usageLimit: 100,
-    isActive: true,
-    canStack: false
-  });
-
   const [reportsSummary, setReportsSummary] = useState<any>(null);
   const [reportsLoading, setReportsLoading] = useState(false);
 
@@ -5843,14 +5863,6 @@ function SecretAtelierAdminView({
         ordersService.getOrders().then(function(ords) {
           if (ords) setOrdersList(ords);
         }).catch(function() {});
-      } else if (activeTab === "coupons") {
-        setCouponsLoading(true);
-        couponsService.getCoupons().then(function(coupons) {
-          setCouponsList(coupons);
-          setCouponsLoading(false);
-        }).catch(function() {
-          setCouponsLoading(false);
-        });
       } else if (activeTab === "reports") {
         setReportsLoading(true);
         reportsService.getSalesSummary().then(function(summary) {
@@ -6106,69 +6118,6 @@ function SecretAtelierAdminView({
         return Object.assign({}, ord, { status: nextStatus });
       });
     });
-  };
-
-  // Coupon Management Handlers
-  const handleToggleCouponStatus = async function(coupon: any) {
-    try {
-      const updated = await couponsService.saveCoupon({
-        ...coupon,
-        isActive: !coupon.isActive
-      });
-      setCouponsList(function(prev) {
-        return prev.map(function(c) { return c.id === updated.id ? updated : c; });
-      });
-      showNotification("Coupon " + coupon.code + " " + (updated.isActive ? "ACTIVATED" : "DEACTIVATED"));
-    } catch (err: any) {
-      showNotification("Failed to update coupon: " + (err?.message || 'Error'));
-    }
-  };
-
-  const handleDeleteCoupon = async function(couponId: string, code: string) {
-    if (confirm("Delete coupon " + code + "?")) {
-      try {
-        await couponsService.deleteCoupon(couponId);
-        setCouponsList(function(prev) { return prev.filter(function(c) { return c.id !== couponId; }); });
-        showNotification("Coupon " + code + " deleted");
-      } catch (err: any) {
-        showNotification("Failed to delete coupon: " + (err?.message || 'Error'));
-      }
-    }
-  };
-
-  const handleCreateCouponSubmit = async function(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newCoupon.code.trim()) {
-      showNotification("Coupon code is required");
-      return;
-    }
-    try {
-      const created = await couponsService.saveCoupon(newCoupon);
-      setCouponsList(function(prev) {
-        const idx = prev.findIndex(function(c) { return c.code === created.code; });
-        if (idx > -1) {
-          const cp = [].concat(prev);
-          cp[idx] = created;
-          return cp;
-        }
-        return [created].concat(prev);
-      });
-      setIsCreatingCoupon(false);
-      setNewCoupon({
-        code: '',
-        description: '',
-        discountType: 'percentage',
-        discountValue: 10,
-        minimumOrderAmount: 0,
-        maximumDiscount: 500,
-        usageLimit: 100,
-        isActive: true,
-        canStack: false
-      });
-      showNotification("Coupon " + created.code + " created successfully");
-    } catch (err: any) {
-      showNotification("Failed to create coupon: " + (err?.message || 'Error'));
-    }
   };
 
   // Performance Reports CSV Exports
@@ -7384,188 +7333,11 @@ function SecretAtelierAdminView({
 
       {/* TAB 5: COUPONS */}
       {activeTab === "coupons" && (
-        <div className="space-y-4">
-          <div className="bg-neutral-50 p-3.5 border border-neutral-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-            <div>
-              <h2 className="text-sm font-bold uppercase text-neutral-900">Discount & Promo Codes</h2>
-              <p className="text-[11px] text-neutral-500">Configure promotional vouchers, percentage cuts, and minimum cart tiers.</p>
-            </div>
-            <button
-              type="button"
-              onClick={function() { setIsCreatingCoupon(!isCreatingCoupon); }}
-              className="bg-neutral-900 hover:bg-[#E51E2B] text-white px-3 py-1.5 text-xs font-bold uppercase flex items-center gap-1.5 transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{isCreatingCoupon ? "Close Form" : "Create Coupon"}</span>
-            </button>
-          </div>
-
-          {isCreatingCoupon && (
-            <form onSubmit={handleCreateCouponSubmit} className="bg-white border-2 border-neutral-900 p-4 sm:p-5 space-y-4 text-xs">
-              <span className="text-[10px] font-bold text-[#E51E2B] uppercase tracking-widest block">NEW PROMOTION</span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="font-bold text-neutral-700 uppercase block mb-1">Coupon Code *</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. TH3EE10"
-                    value={newCoupon.code}
-                    onChange={function(e) { setNewCoupon(Object.assign({}, newCoupon, { code: e.target.value.toUpperCase() })); }}
-                    className="w-full p-2 border border-neutral-300 font-bold uppercase bg-neutral-50"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-neutral-700 uppercase block mb-1">Discount Type</label>
-                  <select
-                    value={newCoupon.discountType}
-                    onChange={function(e) { setNewCoupon(Object.assign({}, newCoupon, { discountType: e.target.value as any })); }}
-                    className="w-full p-2 border border-neutral-300 font-bold bg-neutral-50"
-                  >
-                    <option value="percentage">Percentage (%)</option>
-                    <option value="fixed">Fixed Amount (Rs.)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold text-neutral-700 uppercase block mb-1">
-                    {newCoupon.discountType === 'percentage' ? 'Percentage Off (%)' : 'Amount Off (Rs.)'} *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max={newCoupon.discountType === 'percentage' ? 100 : 10000}
-                    value={newCoupon.discountValue}
-                    onChange={function(e) { setNewCoupon(Object.assign({}, newCoupon, { discountValue: Number(e.target.value) })); }}
-                    className="w-full p-2 border border-neutral-300 font-bold bg-neutral-50"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="font-bold text-neutral-700 uppercase block mb-1">Min Cart Value (Rs.)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={newCoupon.minimumOrderAmount}
-                    onChange={function(e) { setNewCoupon(Object.assign({}, newCoupon, { minimumOrderAmount: Number(e.target.value) })); }}
-                    className="w-full p-2 border border-neutral-300 font-bold bg-neutral-50"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-neutral-700 uppercase block mb-1">Max Discount Cap (Rs.)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    placeholder="Optional"
-                    value={newCoupon.maximumDiscount || ''}
-                    onChange={function(e) { setNewCoupon(Object.assign({}, newCoupon, { maximumDiscount: e.target.value ? Number(e.target.value) : undefined })); }}
-                    className="w-full p-2 border border-neutral-300 font-bold bg-neutral-50"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-neutral-700 uppercase block mb-1">Total Usage Limit</label>
-                  <input
-                    type="number"
-                    min="1"
-                    placeholder="e.g. 100"
-                    value={newCoupon.usageLimit || ''}
-                    onChange={function(e) { setNewCoupon(Object.assign({}, newCoupon, { usageLimit: e.target.value ? Number(e.target.value) : undefined })); }}
-                    className="w-full p-2 border border-neutral-300 font-bold bg-neutral-50"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="font-bold text-neutral-700 uppercase block mb-1">Description</label>
-                <input
-                  type="text"
-                  placeholder="e.g. 10% off on all streetwear drops"
-                  value={newCoupon.description}
-                  onChange={function(e) { setNewCoupon(Object.assign({}, newCoupon, { description: e.target.value })); }}
-                  className="w-full p-2 border border-neutral-300 bg-neutral-50"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t">
-                <button
-                  type="button"
-                  onClick={function() { setIsCreatingCoupon(false); }}
-                  className="px-3 py-1.5 border border-neutral-300 hover:bg-neutral-100 uppercase font-bold text-xs"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-[#E51E2B] hover:bg-black text-white uppercase font-bold text-xs transition-colors"
-                >
-                  Publish Coupon
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="bg-white border border-neutral-200 divide-y divide-neutral-200">
-            {couponsLoading ? (
-              <div className="p-8 text-center text-xs text-neutral-500">Loading coupons...</div>
-            ) : couponsList.length === 0 ? (
-              <div className="p-8 text-center text-xs text-neutral-400">
-                No active promotional coupons found. Click "Create Coupon" above to add your first promo code.
-              </div>
-            ) : (
-              couponsList.map(function(coupon) {
-                return (
-                  <div key={coupon.id || coupon.code} className="p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 hover:bg-neutral-50/70 transition-colors">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-black text-xs tracking-wider bg-neutral-900 text-white px-2 py-0.5">
-                          {coupon.code}
-                        </span>
-                        <span className={"text-[9px] font-bold px-2 py-0.5 uppercase " + (
-                          coupon.isActive ? "bg-emerald-100 text-emerald-800" : "bg-neutral-100 text-neutral-600"
-                        )}>
-                          {coupon.isActive ? "ACTIVE" : "INACTIVE"}
-                        </span>
-                        <span className="text-xs font-bold text-[#E51E2B]">
-                          {coupon.discountType === 'percentage' ? `${coupon.discountValue}% OFF` : `Rs. ${coupon.discountValue} OFF`}
-                        </span>
-                      </div>
-                      {coupon.description && (
-                        <div className="text-xs text-neutral-700">{coupon.description}</div>
-                      )}
-                      <div className="text-[10px] text-neutral-400 flex flex-wrap gap-x-3 gap-y-0.5">
-                        <span>Min Cart: Rs. {coupon.minimumOrderAmount || 0}</span>
-                        {coupon.maximumDiscount && <span>Max Cap: Rs. {coupon.maximumDiscount}</span>}
-                        <span>Used: {coupon.usageCount || 0}{coupon.usageLimit ? ` / ${coupon.usageLimit}` : ' (unlimited)'}</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 self-end sm:self-auto">
-                      <button
-                        type="button"
-                        onClick={function() { handleToggleCouponStatus(coupon); }}
-                        className={"px-3 py-1.5 text-xs font-bold uppercase transition-colors " + (
-                          coupon.isActive ? "bg-neutral-100 hover:bg-neutral-200 text-neutral-800" : "bg-emerald-600 hover:bg-emerald-700 text-white"
-                        )}
-                      >
-                        {coupon.isActive ? "Deactivate" : "Activate"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={function() { handleDeleteCoupon(coupon.id, coupon.code); }}
-                        className="p-1.5 text-neutral-400 hover:text-red-600 transition-colors"
-                        title="Delete Coupon"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+        <AdminCouponsManager
+          productsList={productsList}
+          universeCategoriesList={universeCategoriesList}
+          showNotification={showNotification}
+        />
       )}
 
       {/* TAB: REWARD CLUB */}

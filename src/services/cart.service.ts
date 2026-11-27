@@ -162,7 +162,10 @@ function sanitizeCartItems(items: any[]): CartItem[] {
       thumbnail: item.thumbnail || (item.images && item.images[0]) || undefined,
       images: Array.isArray(item.images) ? item.images : undefined,
       colors: Array.isArray(item.colors) ? item.colors : undefined,
-      slug: item.slug ? String(item.slug) : undefined
+      slug: item.slug ? String(item.slug) : undefined,
+      category: item.category ? String(item.category) : undefined,
+      subcategory: item.subcategory ? String(item.subcategory) : undefined,
+      universeId: item.universeId ? String(item.universeId) : undefined
     }));
 }
 
@@ -223,7 +226,10 @@ export function addProductToCart(
       thumbnail: resolvedThumb,
       images: product.images,
       colors: product.colors,
-      slug: product.slug
+      slug: product.slug,
+      category: product.category,
+      subcategory: product.subcategory,
+      universeId: product.universeId
     };
     updatedCart = [...currentCart, affectedItem];
   }

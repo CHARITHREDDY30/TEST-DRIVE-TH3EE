@@ -1,4 +1,5 @@
 import { insforge, isInsForgeConfigured } from '../lib/insforge';
+import { getGuestCartToken } from './cart.service';
 import type { DeliveryInfo, CartItem } from '../types/store';
 
 export interface RazorpayCheckoutOptions {
@@ -108,6 +109,8 @@ export const razorpayService = {
     shippingAmount: number;
     totalAmount: number;
     couponCode?: string;
+    appliedCoupons?: string[];
+    attributionSource?: string;
     deliveryDistanceKm?: number | null;
     deliveryPincodeInfo?: {
       district?: string;
@@ -121,7 +124,10 @@ export const razorpayService = {
       variantTitle: `${it.selectedColor} / ${it.selectedSize}`,
       unitPrice: it.price,
       quantity: it.quantity,
-      imageUrl: it.thumbnail || (it.images && it.images[0]) || ''
+      imageUrl: it.thumbnail || (it.images && it.images[0]) || '',
+      category: it.category || '',
+      subcategory: it.subcategory || '',
+      universeId: it.universeId || ''
     }));
 
     const payload = {
@@ -137,6 +143,9 @@ export const razorpayService = {
       shippingAmount: params.shippingAmount,
       totalAmount: params.totalAmount,
       couponCode: params.couponCode,
+      appliedCoupons: params.appliedCoupons,
+      guestToken: getGuestCartToken(),
+      attributionSource: params.attributionSource,
       deliveryDistanceKm: params.deliveryDistanceKm ?? null,
       deliveryPincodeInfo: params.deliveryPincodeInfo ?? null
     };
