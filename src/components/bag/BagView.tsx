@@ -45,7 +45,7 @@ export const BagView: React.FC<BagViewProps> = ({
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
 
   const totalItemsCount = cart.reduce((acc, it) => acc + (it.quantity || 1), 0);
-  const finalTotal = Math.max(0, cartSubtotal - couponDiscount + (hasFreeShipping ? 0 : deliveryCharge));
+  const finalTotal = Math.max(0, cartSubtotal - couponDiscount);
 
   const applyCouponByCode = async (code: string): Promise<boolean> => {
     const clean = code.trim().toUpperCase();
@@ -463,11 +463,11 @@ export const BagView: React.FC<BagViewProps> = ({
               )}
 
               <div className="flex justify-between text-neutral-600">
-                <span>Standard Delivery</span>
+                <span>Delivery Charges</span>
                 {hasFreeShipping ? (
-                  <span className="font-bold text-emerald-700 uppercase">FREE</span>
+                  <span className="font-bold text-emerald-700 uppercase">FREE DELIVERY</span>
                 ) : (
-                  <span className="font-bold text-neutral-900">₹{deliveryCharge}</span>
+                  <span className="text-neutral-500 italic">Calculated at checkout</span>
                 )}
               </div>
 

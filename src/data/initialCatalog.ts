@@ -4,7 +4,7 @@ import { resolveProductImageUrl } from '../lib/r2';
 export const INITIAL_OFFICIAL_DOMAIN = "th3ee.in";
 export const INITIAL_WHATSAPP_PHONE = "919121798653";
 export const INITIAL_WHATSAPP_DISPLAY = "+91 9121798653";
-export const INITIAL_FREE_SHIPPING_LIMIT = 999;
+export const INITIAL_FREE_SHIPPING_LIMIT = 1499;
 export const AVAILABLE_GLOBAL_SIZES: string[] = ["S", "M", "L", "XL", "XXL"];
 
 export const INITIAL_STORE_BRAND: StoreBrandConfig = {
@@ -12,7 +12,7 @@ export const INITIAL_STORE_BRAND: StoreBrandConfig = {
   whatsappPhone: INITIAL_WHATSAPP_PHONE,
   whatsappDisplay: INITIAL_WHATSAPP_DISPLAY,
   freeShippingLimit: INITIAL_FREE_SHIPPING_LIMIT,
-  announcementText: "TH3EE HEAVYWEIGHT ARCHIVE • FREE EXPRESS SHIPPING OVER Rs.999"
+  announcementText: "TH3EE HEAVYWEIGHT ARCHIVE • FREE EXPRESS SHIPPING OVER ₹1,499"
 };
 
 export const INITIAL_UNIVERSE_CATEGORIES: UniverseCategory[] = [

@@ -24,6 +24,13 @@ interface CreateOrderPayload {
   shippingAmount?: number;
   totalAmount: number;
   couponCode?: string;
+  // Distance-based delivery validation fields
+  deliveryDistanceKm?: number | null;
+  deliveryPincodeInfo?: {
+    district?: string;
+    state?: string;
+    distanceKm?: number | null;
+  } | null;
 }
 
 interface VerifyPaymentPayload {
@@ -68,6 +75,277 @@ async function verifyHmacSha256(data: string, signature: string, secret: string)
     console.error('HMAC verification error:', err);
     return false;
   }
+}
+
+const FREE_DELIVERY_THRESHOLD = 1499;
+const TIRUPATI_LAT = 13.6288;
+const TIRUPATI_LNG = 79.4192;
+
+interface ServerPincodeResolution {
+  pincode: string;
+  postOfficeName: string;
+  district: string;
+  state: string;
+  latitude: number | null;
+  longitude: number | null;
+  distanceKm: number | null;
+  distanceType?: 'road' | 'estimated';
+}
+
+const serverPincodeCache = new Map<string, ServerPincodeResolution>();
+
+const DISTRICT_COORDS_SERVER: Record<string, [number, number]> = {
+  'Tirupati': [13.6288, 79.4192],
+  'Chittoor': [13.2172, 79.1003],
+  'Nellore': [14.4426, 79.9865],
+  'Kurnool': [15.8281, 78.0373],
+  'Vijayawada': [16.5062, 80.6480],
+  'Visakhapatnam': [17.6868, 83.2185],
+  'Guntur': [16.3067, 80.4365],
+  'Hyderabad': [17.3850, 78.4867],
+  'Secunderabad': [17.4399, 78.4983],
+  'Warangal': [17.9784, 79.5941],
+  'Chennai': [13.0827, 80.2707],
+  'Coimbatore': [11.0168, 76.9558],
+  'Madurai': [9.9252, 78.1198],
+  'Trichy': [10.7905, 78.7047],
+  'Salem': [11.6643, 78.1460],
+  'Vellore': [12.9165, 79.1325],
+  'Bengaluru': [12.9716, 77.5946],
+  'Bangalore': [12.9716, 77.5946],
+  'Mysuru': [12.2958, 76.6394],
+  'Mangaluru': [12.8698, 74.8428],
+  'Hubli': [15.3647, 75.1240],
+  'Thiruvananthapuram': [8.5241, 76.9366],
+  'Ernakulam': [9.9312, 76.2673],
+  'Kozhikode': [11.2588, 75.7804],
+  'Mumbai': [19.0760, 72.8777],
+  'Pune': [18.5204, 73.8567],
+  'Nagpur': [21.1458, 79.0882],
+  'Nashik': [19.9975, 73.7898],
+  'Delhi': [28.6139, 77.2090],
+  'New Delhi': [28.6139, 77.2090],
+  'Gurgaon': [28.4595, 77.0266],
+  'Noida': [28.5355, 77.3910],
+  'Jaipur': [26.9124, 75.7873],
+  'Ahmedabad': [23.0225, 72.5714],
+  'Surat': [21.1702, 72.8311],
+  'Bhopal': [23.2599, 77.4126],
+  'Indore': [22.7196, 75.8577],
+  'Kolkata': [22.5726, 88.3639],
+  'Bhubaneswar': [20.2961, 85.8245],
+  'Lucknow': [26.8467, 80.9462],
+  'Agra': [27.1767, 78.0081],
+  'Kanpur': [26.4499, 80.3319],
+  'Chandigarh': [30.7333, 76.7794],
+  'Ludhiana': [30.9010, 75.8573],
+  'Amritsar': [31.6340, 74.8723],
+  'Patna': [25.5941, 85.1376],
+  'Guwahati': [26.1445, 91.7362],
+  'Srinagar': [34.0837, 74.7973],
+  'Jammu': [32.7266, 74.8570],
+};
+
+const STATE_CAPITALS_SERVER: Record<string, string> = {
+  'Andhra Pradesh': 'Vijayawada',
+  'Telangana': 'Hyderabad',
+  'Tamil Nadu': 'Chennai',
+  'Karnataka': 'Bengaluru',
+  'Kerala': 'Thiruvananthapuram',
+  'Maharashtra': 'Mumbai',
+  'Delhi': 'Delhi',
+  'Rajasthan': 'Jaipur',
+  'Gujarat': 'Ahmedabad',
+  'Madhya Pradesh': 'Bhopal',
+  'West Bengal': 'Kolkata',
+  'Odisha': 'Bhubaneswar',
+  'Uttar Pradesh': 'Lucknow',
+  'Punjab': 'Chandigarh',
+  'Haryana': 'Chandigarh',
+  'Bihar': 'Patna',
+  'Assam': 'Guwahati',
+  'Jammu & Kashmir': 'Srinagar',
+  'Jammu and Kashmir': 'Srinagar',
+};
+
+function haversineKmServer(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 10) / 10;
+}
+
+async function fetchWithTimeoutServer(url: string, options: RequestInit = {}, timeoutMs = 6000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolvePincodeServer(pincode: string): Promise<ServerPincodeResolution | null> {
+  const cleanPin = (pincode || '').replace(/\D/g, '').trim();
+  if (!/^[1-9]\d{5}$/.test(cleanPin)) {
+    return null;
+  }
+
+  if (serverPincodeCache.has(cleanPin)) {
+    return serverPincodeCache.get(cleanPin)!;
+  }
+
+  let lat: number | null = null;
+  let lng: number | null = null;
+  let postOfficeName = '';
+  let district = '';
+  let state = '';
+
+  // 1. Primary: Nominatim (fast, returns exact coordinates)
+  try {
+    const nomRes = await fetchWithTimeoutServer(
+      `https://nominatim.openstreetmap.org/search?postalcode=${cleanPin}&country=India&format=json&addressdetails=1&limit=1`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'TH3EE-Storefront/1.0 (checkout@th3ee.in)'
+        }
+      },
+      6000
+    );
+    if (nomRes.ok) {
+      const nomList = await nomRes.json();
+      if (Array.isArray(nomList) && nomList.length > 0) {
+        const item = nomList[0];
+        const pLat = parseFloat(item.lat);
+        const pLng = parseFloat(item.lon);
+        if (!isNaN(pLat) && !isNaN(pLng)) {
+          lat = pLat;
+          lng = pLng;
+          const addr = item.address || {};
+          district = addr.city || addr.town || addr.state_district || addr.county || '';
+          state = addr.state || '';
+          postOfficeName = addr.suburb || addr.neighbourhood || addr.village || addr.town || '';
+        }
+      }
+    }
+  } catch {}
+
+  // 2. Fallback: api.postalpincode.in + district/state centroid
+  if (lat === null || lng === null) {
+    try {
+      const res = await fetchWithTimeoutServer(
+        `https://api.postalpincode.in/pincode/${cleanPin}`,
+        { headers: { Accept: 'application/json' } },
+        6000
+      );
+      if (res.ok) {
+        const json = await res.json();
+        const entry = Array.isArray(json) ? json[0] : null;
+        if (entry && entry.Status !== 'Error' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
+          const po = entry.PostOffice[0];
+          postOfficeName = po.Name || postOfficeName;
+          district = po.District || po.Division || district;
+          state = po.State || state;
+          if (po.Latitude && po.Longitude && !isNaN(parseFloat(po.Latitude)) && !isNaN(parseFloat(po.Longitude))) {
+            lat = parseFloat(po.Latitude);
+            lng = parseFloat(po.Longitude);
+          } else {
+            let coords: [number, number] | null = DISTRICT_COORDS_SERVER[district] || null;
+            if (!coords) {
+              for (const k of Object.keys(DISTRICT_COORDS_SERVER)) {
+                if (district.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(district.toLowerCase())) {
+                  coords = DISTRICT_COORDS_SERVER[k];
+                  break;
+                }
+              }
+            }
+            if (!coords && STATE_CAPITALS_SERVER[state]) {
+              coords = DISTRICT_COORDS_SERVER[STATE_CAPITALS_SERVER[state]] || null;
+            }
+            if (coords) {
+              [lat, lng] = coords;
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (lat === null || lng === null) {
+    return null;
+  }
+
+  // 3. Road distance via OSRM, fallback to Haversine
+  let distanceType: 'road' | 'estimated' = 'road';
+  let distanceKm: number | null = null;
+  try {
+    const osrmRes = await fetchWithTimeoutServer(
+      `https://router.project-osrm.org/route/v1/driving/${TIRUPATI_LNG},${TIRUPATI_LAT};${lng},${lat}?overview=false`,
+      { headers: { Accept: 'application/json' } },
+      5000
+    );
+    if (osrmRes.ok) {
+      const osrmData = await osrmRes.json();
+      const meters = osrmData?.routes?.[0]?.distance;
+      if (typeof meters === 'number' && !isNaN(meters) && meters >= 0) {
+        distanceKm = Math.round((meters / 1000) * 10) / 10;
+      }
+    }
+  } catch {}
+
+  if (distanceKm === null) {
+    distanceKm = haversineKmServer(TIRUPATI_LAT, TIRUPATI_LNG, lat, lng);
+    distanceType = 'estimated';
+  }
+
+  const resolved: ServerPincodeResolution = {
+    pincode: cleanPin,
+    postOfficeName,
+    district,
+    state,
+    latitude: lat,
+    longitude: lng,
+    distanceKm,
+    distanceType
+  };
+
+  serverPincodeCache.set(cleanPin, resolved);
+  return resolved;
+}
+
+function getExpectedShippingFeeServer(subtotal: number, distanceKm: number | null): { fee: number; isFree: boolean; ruleName: string } {
+  if (subtotal >= FREE_DELIVERY_THRESHOLD) {
+    return { fee: 0, isFree: true, ruleName: 'Free Delivery' };
+  }
+  if (distanceKm === null || isNaN(distanceKm) || distanceKm < 0) {
+    return { fee: 0, isFree: false, ruleName: 'Unavailable' };
+  }
+
+  const slabs = [
+    { max: 50, fee: 49, name: '0–50 km' },
+    { max: 500, fee: 99, name: '51–500 km' },
+    { max: 1000, fee: 149, name: '501–1,000 km' },
+    { max: 1500, fee: 200, name: '1,001–1,500 km' },
+    { max: 2000, fee: 249, name: '1,501–2,000 km' },
+    { max: 2500, fee: 299, name: '2,001–2,500 km' },
+    { max: 3000, fee: 349, name: '2,501–3,000 km' },
+  ];
+
+  for (const slab of slabs) {
+    if (distanceKm <= slab.max) {
+      return { fee: slab.fee, isFree: false, ruleName: slab.name };
+    }
+  }
+
+  const extraSlabs = Math.ceil((distanceKm - 3000) / 500);
+  return { fee: 349 + extraSlabs * 49, isFree: false, ruleName: '>3,000 km' };
 }
 
 export default async function (req: Request): Promise<Response> {
@@ -264,6 +542,44 @@ export default async function (req: Request): Promise<Response> {
     }
 
     // --------------------------------------------------------------------------
+    // ACTION: CALCULATE DELIVERY (Server-Authoritative PIN & Distance Lookup)
+    // --------------------------------------------------------------------------
+    if (body.action === 'calculate-delivery') {
+      const cleanPin = String(body.pincode || '').replace(/\D/g, '').trim();
+      const subtotal = Number(body.subtotal) || 0;
+
+      if (!/^[1-9]\d{5}$/.test(cleanPin)) {
+        return new Response(
+          JSON.stringify({ success: false, error: 'Please enter a valid 6-digit Indian PIN code.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const resolved = await resolvePincodeServer(cleanPin);
+      if (!resolved || resolved.distanceKm === null) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error: `PIN code ${cleanPin} was not found or is unserviceable. Please check and re-enter.`
+          }),
+          { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const feeInfo = getExpectedShippingFeeServer(subtotal, resolved.distanceKm);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          ...resolved,
+          shippingAmount: feeInfo.fee,
+          isFree: feeInfo.isFree,
+          appliedRuleName: feeInfo.ruleName
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // --------------------------------------------------------------------------
     // ACTION: CREATE ORDER (Client-Initiated Checkout Flow)
     // --------------------------------------------------------------------------
     if (body.action === 'create-order') {
@@ -301,7 +617,51 @@ export default async function (req: Request): Promise<Response> {
         0
       );
       const discount = Number(payload.discountAmount) || 0;
-      const shipping = Number(payload.shippingAmount) || 0;
+      const clientShipping = Number(payload.shippingAmount) || 0;
+
+      // ── Server-side PIN code distance resolution & delivery fee validation ────
+      const rawPin = String(payload.shippingAddress?.pincode || '');
+      const serverPinLookup = calculatedSubtotal >= FREE_DELIVERY_THRESHOLD
+        ? null
+        : await resolvePincodeServer(rawPin);
+
+      const resolvedDistanceKm = serverPinLookup?.distanceKm !== undefined && serverPinLookup?.distanceKm !== null
+        ? serverPinLookup.distanceKm
+        : (typeof payload.deliveryDistanceKm === 'number' && !isNaN(payload.deliveryDistanceKm)
+            ? payload.deliveryDistanceKm
+            : null);
+
+      if (calculatedSubtotal < FREE_DELIVERY_THRESHOLD && resolvedDistanceKm === null) {
+        return new Response(
+          JSON.stringify({
+            error: 'Unable to calculate delivery charges for this PIN code. Please enter a valid 6-digit Indian PIN code.'
+          }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const serverFeeResult = getExpectedShippingFeeServer(calculatedSubtotal, resolvedDistanceKm);
+      const serverExpectedShipping = serverFeeResult.fee;
+      const clientDistanceKm = resolvedDistanceKm;
+
+      const shippingMismatch =
+        (calculatedSubtotal >= FREE_DELIVERY_THRESHOLD && clientShipping !== 0) ||
+        Math.abs(serverExpectedShipping - clientShipping) > 1;
+
+      if (shippingMismatch) {
+        console.warn(
+          `Delivery fee mismatch: client sent ₹${clientShipping}, ` +
+          `server expected ₹${serverExpectedShipping} for ${clientDistanceKm}km distance (PIN ${rawPin})`
+        );
+        return new Response(
+          JSON.stringify({
+            error: `Delivery charge mismatch. Expected ₹${serverExpectedShipping} for your location. Please refresh and try again.`
+          }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const shipping = serverExpectedShipping;
       const expectedTotal = Math.max(0, calculatedSubtotal - discount + shipping);
 
       if (Math.abs(expectedTotal - payload.totalAmount) > 1) {
@@ -368,9 +728,9 @@ export default async function (req: Request): Promise<Response> {
           if (cErr || (couponCheck && !couponCheck.valid)) {
             const errMsg = couponCheck?.error || cErr?.message || "Invalid coupon code";
             return new Response(
-              JSON.stringify({ 
+              JSON.stringify({
                 error: errMsg,
-                already_redeemed: couponCheck?.already_redeemed || false 
+                already_redeemed: couponCheck?.already_redeemed || false
               }),
               { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
             );
@@ -381,6 +741,19 @@ export default async function (req: Request): Promise<Response> {
       }
 
       // 1. Insert order into InsForge Database
+      const shippingAddressWithDelivery = {
+        ...payload.shippingAddress,
+        // Store delivery metadata for admin reference
+        _delivery_distance_km: clientDistanceKm ?? null,
+        _delivery_pricing_basis: calculatedSubtotal >= FREE_DELIVERY_THRESHOLD
+          ? `Free delivery threshold (subtotal >= ₹${FREE_DELIVERY_THRESHOLD})`
+          : clientDistanceKm !== null
+          ? `${serverPinLookup?.distanceType === 'estimated' ? 'Estimated' : 'Road'} distance ${clientDistanceKm}km from Tirupati, AP`
+          : 'Unavailable',
+        _delivery_pincode_district: serverPinLookup?.district ?? payload.deliveryPincodeInfo?.district ?? null,
+        _delivery_pincode_state: serverPinLookup?.state ?? payload.deliveryPincodeInfo?.state ?? null
+      };
+
       const orderRow = {
         id: orderId,
         order_number: orderNumber,
@@ -388,13 +761,13 @@ export default async function (req: Request): Promise<Response> {
         customer_name: payload.customerName.trim(),
         customer_phone: payload.customerPhone.trim(),
         customer_email: payload.customerEmail ? payload.customerEmail.trim().toLowerCase() : null,
-        shipping_address: payload.shippingAddress,
+        shipping_address: shippingAddressWithDelivery,
         subtotal: calculatedSubtotal,
         discount_amount: discount,
         shipping_amount: shipping,
         total_amount: expectedTotal,
         order_status: 'pending',
-        payment_status: 'unpaid',
+        payment_status: 'pending',
         coupon_code: payload.couponCode || null,
         reservation_expires_at: reservationExpiresAt,
         admin_notes: itemsSummary,
@@ -569,7 +942,7 @@ export default async function (req: Request): Promise<Response> {
             p_title: 'Payment Failed',
             p_message: 'Payment verification was unsuccessful. Please retry payment or contact support.'
           });
-        } catch {}
+        } catch { }
 
         return new Response(
           JSON.stringify({ success: false, verified: false, error: 'Payment signature verification failed' }),

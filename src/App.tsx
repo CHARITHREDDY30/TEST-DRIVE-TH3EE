@@ -45,6 +45,7 @@ import {
   deliveryService,
   customerService,
   razorpayService,
+  pincodeService,
   DEFAULT_DELIVERY_SETTINGS,
   broadcastCatalogChange,
   onCatalogSync,
@@ -2043,6 +2044,7 @@ export default function App() {
             deliveryCharge={deliveryCharge}
             hasFreeShipping={hasFreeShipping}
             freeShippingLimit={deliverySettings.freeDeliveryThreshold || storeBrand.freeShippingLimit || INITIAL_FREE_SHIPPING_LIMIT}
+            deliverySettings={deliverySettings}
             onClearBag={function() {
               setCart([]);
               cartService.clearCustomerCart(currentUser?.id || null);
@@ -4757,6 +4759,69 @@ function ShoppingBagDrawer({
   const [couponMessage, setCouponMessage] = useState("");
   const [couponLoading, setCouponLoading] = useState(false);
   const [isCouponOpen, setIsCouponOpen] = useState(false);
+  const [drawerPinState, setDrawerPinState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [drawerPinInfo, setDrawerPinInfo] = useState<any>(null);
+  const [drawerPinError, setDrawerPinError] = useState('');
+  const [drawerResolvedFee, setDrawerResolvedFee] = useState<number | null>(hasFreeShipping ? 0 : null);
+  const drawerPinReqRef = useRef<number>(0);
+  const drawerPinTimerRef = useRef<any>(null);
+
+  const runDrawerPinLookup = useCallback(async function(pin: string) {
+    const clean = (pin || '').replace(/\D/g, '');
+    const reqId = ++drawerPinReqRef.current;
+    if (clean.length !== 6 || clean.startsWith('0')) {
+      setDrawerPinState('idle');
+      setDrawerPinInfo(null);
+      setDrawerPinError('');
+      setDrawerResolvedFee(hasFreeShipping ? 0 : null);
+      return;
+    }
+    setDrawerPinState('loading');
+    setDrawerPinError('');
+    try {
+      const res = await pincodeService.lookupPincode(clean);
+      if (reqId !== drawerPinReqRef.current) return;
+      if (!res.success || !res.data || res.data.distanceKm === null) {
+        setDrawerPinState('error');
+        setDrawerPinError(res.error || 'Unable to calculate delivery distance for this PIN.');
+        setDrawerPinInfo(null);
+        setDrawerResolvedFee(hasFreeShipping ? 0 : null);
+        return;
+      }
+      setDrawerPinInfo(res.data);
+      setDrawerPinState('success');
+      if (hasFreeShipping) {
+        setDrawerResolvedFee(0);
+      } else {
+        const calc = deliveryService.calculateFee(cartSubtotal, deliverySettings || DEFAULT_DELIVERY_SETTINGS, res.data.distanceKm);
+        setDrawerResolvedFee(calc.fee);
+      }
+    } catch {
+      if (reqId !== drawerPinReqRef.current) return;
+      setDrawerPinState('error');
+      setDrawerPinError('PIN code lookup failed.');
+      setDrawerPinInfo(null);
+      setDrawerResolvedFee(hasFreeShipping ? 0 : null);
+    }
+  }, [cartSubtotal, deliverySettings, hasFreeShipping]);
+
+  useEffect(function() {
+    if (hasFreeShipping) {
+      setDrawerResolvedFee(0);
+    } else if (drawerPinInfo?.distanceKm !== undefined && drawerPinInfo?.distanceKm !== null) {
+      const calc = deliveryService.calculateFee(cartSubtotal, deliverySettings || DEFAULT_DELIVERY_SETTINGS, drawerPinInfo.distanceKm);
+      setDrawerResolvedFee(calc.fee);
+    } else {
+      setDrawerResolvedFee(null);
+    }
+  }, [cartSubtotal, hasFreeShipping, drawerPinInfo, deliverySettings]);
+
+  useEffect(function() {
+    const clean = (deliveryInfo.pincode || '').replace(/\D/g, '');
+    if (clean.length === 6) {
+      runDrawerPinLookup(clean);
+    }
+  }, [deliveryInfo.pincode]);
 
   const handleApplyCoupon = async function() {
     if (!couponCode.trim()) return;
@@ -4799,7 +4864,8 @@ function ShoppingBagDrawer({
   };
 
   const limit = freeShippingLimit || INITIAL_FREE_SHIPPING_LIMIT;
-  const finalCartTotal = Math.max(0, cartSubtotal - couponDiscount + deliveryCharge);
+  const effectiveDrawerDeliveryCharge = hasFreeShipping ? 0 : drawerResolvedFee;
+  const finalCartTotal = Math.max(0, cartSubtotal - couponDiscount + (effectiveDrawerDeliveryCharge ?? 0));
 
   // Address compulsory validation
   const validateDeliveryAddress = function(): boolean {
@@ -4857,6 +4923,14 @@ function ShoppingBagDrawer({
     if (!validateDeliveryAddress()) {
       return;
     }
+    if (drawerPinState === 'loading') {
+      setOrderError('Please wait while we verify your PIN code...');
+      return;
+    }
+    if (!hasFreeShipping && (effectiveDrawerDeliveryCharge === null || drawerPinState === 'error')) {
+      setOrderError(drawerPinError || 'Please enter a valid 6-digit PIN code to calculate delivery charges.');
+      return;
+    }
 
     setIsPlacingOrder(true);
     setOrderError(null);
@@ -4898,9 +4972,9 @@ function ShoppingBagDrawer({
         subtotal: cartSubtotal,
         discountAmount: couponDiscount,
         couponCode: appliedCoupon ? appliedCoupon.code : undefined,
-        shippingAmount: deliveryCharge,
+        shippingAmount: effectiveDrawerDeliveryCharge ?? 0,
         totalAmount: finalCartTotal,
-        paymentStatus: 'unpaid',
+        paymentStatus: 'pending',
         items: cart.map(function(it: any) {
           return {
             productId: it.id,
@@ -4929,7 +5003,7 @@ function ShoppingBagDrawer({
         cartSubtotal,
         couponDiscount,
         appliedCoupon ? appliedCoupon.code : "",
-        deliveryCharge,
+        effectiveDrawerDeliveryCharge ?? 0,
         finalCartTotal,
         deliveryInfo,
         whatsappPhone,
@@ -4961,6 +5035,14 @@ function ShoppingBagDrawer({
     if (cart.length === 0 || isPlacingOrder || isPayingOnline) return;
 
     if (!validateDeliveryAddress()) {
+      return;
+    }
+    if (drawerPinState === 'loading') {
+      setOrderError('Please wait while we verify your PIN code...');
+      return;
+    }
+    if (!hasFreeShipping && (effectiveDrawerDeliveryCharge === null || drawerPinState === 'error')) {
+      setOrderError(drawerPinError || 'Please enter a valid 6-digit PIN code to calculate delivery charges.');
       return;
     }
 
@@ -4998,10 +5080,16 @@ function ShoppingBagDrawer({
         cart: cart,
         subtotal: cartSubtotal,
         discountAmount: couponDiscount,
-        shippingAmount: deliveryCharge,
+        shippingAmount: effectiveDrawerDeliveryCharge ?? 0,
         totalAmount: finalCartTotal,
-        couponCode: appliedCoupon?.code
-      });
+        couponCode: appliedCoupon?.code,
+        deliveryDistanceKm: drawerPinInfo?.distanceKm ?? null,
+        deliveryPincodeInfo: drawerPinInfo ? {
+          district: drawerPinInfo.district,
+          state: drawerPinInfo.state,
+          distanceKm: drawerPinInfo.distanceKm
+        } : null
+      } as any);
 
       if (!paymentOrder.success || !paymentOrder.orderId) {
         throw new Error(paymentOrder.error || 'Unable to initialize online checkout.');
@@ -5485,7 +5573,17 @@ function ShoppingBagDrawer({
             )}
             <div className="flex justify-between text-xs">
               <span>Delivery Fee</span>
-              <span>{deliveryCharge === 0 ? "FREE" : "Rs. " + deliveryCharge.toFixed(2)}</span>
+              <span>
+                {hasFreeShipping
+                  ? "FREE DELIVERY"
+                  : drawerPinState === 'loading'
+                  ? "Calculating..."
+                  : drawerPinState === 'error'
+                  ? "Unavailable"
+                  : effectiveDrawerDeliveryCharge !== null
+                  ? "Rs. " + effectiveDrawerDeliveryCharge.toFixed(2)
+                  : "Enter PIN"}
+              </span>
             </div>
             <div className="flex justify-between font-bold text-sm text-[#E51E2B]">
               <span>Total</span>
@@ -5706,7 +5804,7 @@ function SecretAtelierAdminView({
 }: any) {
   const [adminUser, setAdminUser] = useState<any>(null);
   const [isUnlocked, setIsUnlocked] = useState(false);
-  const [adminEmail, setAdminEmail] = useState("charithreddytatekalava@gmail.com");
+  const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState("");

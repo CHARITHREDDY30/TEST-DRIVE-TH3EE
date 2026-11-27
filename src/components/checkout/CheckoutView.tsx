@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import type { CartItem, DeliveryInfo } from '../../types/store';
+import type { CartItem, DeliveryInfo, DeliverySettings } from '../../types/store';
 import type { AuthUser } from '../../types/auth';
 import { resolveProductImageUrl, handleImageLoadError } from '../../lib/r2';
 import { couponsService } from '../../services/coupons.service';
@@ -10,37 +10,46 @@ import { broadcastCatalogChange } from '../../services/catalogSync';
 import { PaymentConfirmationReceipt, type ConfirmedOrderReceiptData } from './PaymentConfirmationReceipt';
 import { CouponSelectorModal } from '../coupons/CouponSelectorModal';
 import { analyticsService } from '../../services/analytics.service';
+import { pincodeService, type PincodeInfo } from '../../services/pincode.service';
+import { deliveryService, DEFAULT_DELIVERY_SETTINGS } from '../../services/delivery.service';
+
+// ─── Free delivery threshold (must match delivery.service.ts) ────────────────
+const FREE_DELIVERY_THRESHOLD = 1499;
 
 interface CheckoutViewProps {
   cart: CartItem[];
   currentUser: AuthUser | null;
   cartSubtotal: number;
-  deliveryCharge: number;
-  hasFreeShipping: boolean;
+  deliveryCharge: number;        // base charge from App (pre-PIN, used as fallback)
+  hasFreeShipping: boolean;      // subtotal-based free shipping from App
   freeShippingLimit: number;
+  deliverySettings: DeliverySettings; // passed from App so this component can recalculate
   onClearBag: () => void;
   navigate: (path: string) => void;
   showNotification: (data: any) => void;
   onOpenAuthModal?: () => void;
 }
 
+type PinState = 'idle' | 'loading' | 'success' | 'error';
+
 export const CheckoutView: React.FC<CheckoutViewProps> = ({
   cart,
   currentUser,
   cartSubtotal,
-  deliveryCharge,
-  hasFreeShipping,
+  deliveryCharge: baseDeliveryCharge,
+  hasFreeShipping: baseHasFreeShipping,
   freeShippingLimit,
+  deliverySettings,
   onClearBag,
   navigate,
   showNotification,
   onOpenAuthModal
 }) => {
-  // Saved addresses for authenticated patrons
+  // ── Saved addresses ─────────────────────────────────────────────────────────
   const [savedAddresses, setSavedAddresses] = useState<any[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string>('');
 
-  // Delivery form state
+  // ── Delivery form state ──────────────────────────────────────────────────────
   const [deliveryInfo, setDeliveryInfo] = useState<DeliveryInfo>(() => {
     try {
       const saved = localStorage.getItem('th3ee_customer_address');
@@ -65,7 +74,23 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
 
-  // Coupon state
+  // ── PIN Code delivery state ──────────────────────────────────────────────────
+  const [pinState, setPinState] = useState<PinState>('idle');
+  const [pincodeInfo, setPincodeInfo] = useState<PincodeInfo | null>(null);
+  const [pinErrorMsg, setPinErrorMsg] = useState<string>('');
+
+  // Actual delivery charge driven by PIN lookup (null until PIN is verified)
+  const [resolvedDeliveryCharge, setResolvedDeliveryCharge] = useState<number | null>(
+    cartSubtotal >= FREE_DELIVERY_THRESHOLD ? 0 : null
+  );
+  const [deliveryChargeReason, setDeliveryChargeReason] = useState<string>('');
+  const [pinLookupComplete, setPinLookupComplete] = useState<boolean>(false);
+
+  // Debounce and stale-request guard refs for PIN lookup
+  const pinDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pinRequestIdRef = useRef<number>(0);
+
+  // ── Coupon state ─────────────────────────────────────────────────────────────
   const [couponCode, setCouponCode] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<any>(null);
   const [couponDiscount, setCouponDiscount] = useState(0);
@@ -73,10 +98,15 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   const [couponLoading, setCouponLoading] = useState(false);
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
 
-  // Success Confirmation State
+  // ── Success Confirmation ─────────────────────────────────────────────────────
   const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrderReceiptData | null>(null);
 
-  // Track Checkout Started
+  // ── Derived delivery values ───────────────────────────────────────────────────
+  // Free shipping always overrides everything when subtotal >= threshold
+  const effectiveHasFreeShipping = cartSubtotal >= FREE_DELIVERY_THRESHOLD;
+  const effectiveDeliveryCharge: number | null = effectiveHasFreeShipping ? 0 : resolvedDeliveryCharge;
+
+  // ── Track checkout started ───────────────────────────────────────────────────
   useEffect(() => {
     analyticsService.trackCheckoutStarted({
       totalAmount: cartSubtotal,
@@ -84,7 +114,109 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     });
   }, []);
 
-  // Pre-fill delivery details from authenticated patron profile
+  // ── Re-resolve delivery charge when subtotal changes (free threshold crossover) ──
+  useEffect(() => {
+    if (effectiveHasFreeShipping) {
+      setResolvedDeliveryCharge(0);
+      setDeliveryChargeReason(`Free delivery — order subtotal ₹${cartSubtotal.toLocaleString('en-IN')} ≥ ₹${FREE_DELIVERY_THRESHOLD.toLocaleString('en-IN')}`);
+    } else if (pincodeInfo?.distanceKm !== undefined && pincodeInfo.distanceKm !== null) {
+      const result = deliveryService.calculateFee(
+        cartSubtotal,
+        deliverySettings || DEFAULT_DELIVERY_SETTINGS,
+        pincodeInfo.distanceKm
+      );
+      setResolvedDeliveryCharge(result.fee);
+      setDeliveryChargeReason(result.reason);
+    } else {
+      setResolvedDeliveryCharge(null);
+      setDeliveryChargeReason('');
+    }
+  }, [cartSubtotal, effectiveHasFreeShipping, pincodeInfo, deliverySettings]);
+
+  // ── PIN Code lookup (debounced, with stale-request protection) ──────────────
+  const performPinLookup = useCallback(async (pincode: string) => {
+    const clean = pincode.replace(/\D/g, '');
+    const requestId = ++pinRequestIdRef.current;
+
+    if (clean.length !== 6 || clean.startsWith('0')) {
+      setPinState('idle');
+      setPincodeInfo(null);
+      setPinErrorMsg('');
+      setPinLookupComplete(false);
+      if (!effectiveHasFreeShipping) {
+        setResolvedDeliveryCharge(null);
+        setDeliveryChargeReason('');
+      }
+      return;
+    }
+
+    setPinState('loading');
+    setPinErrorMsg('');
+
+    try {
+      const result = await pincodeService.lookupPincode(clean);
+      if (requestId !== pinRequestIdRef.current) return;
+
+      if (!result.success || !result.data || result.data.distanceKm === null) {
+        setPinState('error');
+        setPinErrorMsg(result.error || 'Unable to calculate delivery distance for this PIN code.');
+        setPincodeInfo(null);
+        setPinLookupComplete(false);
+        if (!effectiveHasFreeShipping) {
+          setResolvedDeliveryCharge(null);
+          setDeliveryChargeReason('');
+        }
+        return;
+      }
+
+      const info = result.data;
+      setPincodeInfo(info);
+      setPinState('success');
+      setPinLookupComplete(true);
+
+      // Auto-fill city and state if not already filled
+      setDeliveryInfo(prev => {
+        const updated = {
+          ...prev,
+          city: prev.city && prev.city.trim() ? prev.city : info.district,
+          state: prev.state && prev.state.trim() ? prev.state : info.state
+        };
+        try { localStorage.setItem('th3ee_customer_address', JSON.stringify(updated)); } catch {}
+        return updated;
+      });
+
+      // Clear city/state address errors if they were filled
+      setAddressErrors(prev => {
+        const copy = { ...prev };
+        if (info.district) delete copy.city;
+        if (info.state) delete copy.state;
+        return copy;
+      });
+
+      if (!effectiveHasFreeShipping && info.distanceKm !== null) {
+        const feeResult = deliveryService.calculateFee(
+          cartSubtotal,
+          deliverySettings || DEFAULT_DELIVERY_SETTINGS,
+          info.distanceKm
+        );
+        setResolvedDeliveryCharge(feeResult.fee);
+        setDeliveryChargeReason(feeResult.reason);
+      }
+
+    } catch {
+      if (requestId !== pinRequestIdRef.current) return;
+      setPinState('error');
+      setPinErrorMsg('PIN code lookup failed. Please try again.');
+      setPincodeInfo(null);
+      setPinLookupComplete(false);
+      if (!effectiveHasFreeShipping) {
+        setResolvedDeliveryCharge(null);
+        setDeliveryChargeReason('');
+      }
+    }
+  }, [cartSubtotal, deliverySettings, effectiveHasFreeShipping]);
+
+  // ── Pre-fill from authenticated patron profile ───────────────────────────────
   useEffect(() => {
     if (currentUser) {
       setContactEmail(currentUser.email || '');
@@ -106,6 +238,10 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               pincode: def.pincode || '',
               address: `${def.houseNo ? def.houseNo + ', ' : ''}${def.street || ''}`
             });
+            // Trigger PIN lookup for pre-filled address
+            if (def.pincode && def.pincode.length === 6) {
+              performPinLookup(def.pincode);
+            }
             return;
           }
         }
@@ -122,10 +258,19 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     }
   }, [currentUser]);
 
+  // Trigger PIN lookup for any pre-loaded pincode from localStorage
+  useEffect(() => {
+    const initPin = deliveryInfo.pincode;
+    if (initPin && initPin.replace(/\D/g, '').length === 6) {
+      performPinLookup(initPin);
+    }
+  }, []); // runs once on mount only
+
   const handleSelectSavedAddress = (addrId: string) => {
     setSelectedAddressId(addrId);
     if (addrId === 'new') {
-      setDeliveryInfo({
+      pinRequestIdRef.current++;
+      const blank = {
         fullName: currentUser?.name || '',
         phone: currentUser?.phone || '',
         houseNo: '',
@@ -136,12 +281,21 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         state: '',
         pincode: '',
         address: ''
-      });
+      };
+      setDeliveryInfo(blank);
+      setPincodeInfo(null);
+      setPinState('idle');
+      setPinErrorMsg('');
+      setPinLookupComplete(false);
+      if (!effectiveHasFreeShipping) {
+        setResolvedDeliveryCharge(null);
+        setDeliveryChargeReason('');
+      }
       return;
     }
     const found = savedAddresses.find((a: any) => a.id === addrId);
     if (found) {
-      setDeliveryInfo({
+      const updated = {
         fullName: found.fullName || currentUser?.name || '',
         phone: found.phone || currentUser?.phone || '',
         houseNo: found.houseNo || '',
@@ -152,8 +306,22 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         state: found.state || '',
         pincode: found.pincode || '',
         address: `${found.houseNo ? found.houseNo + ', ' : ''}${found.street || ''}`
-      });
+      };
+      setDeliveryInfo(updated);
       setAddressErrors({});
+      if (found.pincode && found.pincode.replace(/\D/g, '').length === 6) {
+        performPinLookup(found.pincode);
+      } else {
+        pinRequestIdRef.current++;
+        setPincodeInfo(null);
+        setPinState('idle');
+        setPinErrorMsg('');
+        setPinLookupComplete(false);
+        if (!effectiveHasFreeShipping) {
+          setResolvedDeliveryCharge(null);
+          setDeliveryChargeReason('');
+        }
+      }
     }
   };
 
@@ -168,6 +336,43 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     try {
       localStorage.setItem('th3ee_customer_address', JSON.stringify(updated));
     } catch {}
+
+    // Trigger PIN lookup on pincode field change with debounce
+    if (field === 'pincode') {
+      const cleanPin = value.replace(/\D/g, '');
+
+      if (!cleanPin) {
+        if (pinDebounceRef.current) clearTimeout(pinDebounceRef.current);
+        pinRequestIdRef.current++;
+        setPinState('idle');
+        setPincodeInfo(null);
+        setPinErrorMsg('');
+        setPinLookupComplete(false);
+        if (!effectiveHasFreeShipping) {
+          setResolvedDeliveryCharge(null);
+          setDeliveryChargeReason('');
+        }
+        return;
+      }
+
+      if (cleanPin.length === 6) {
+        if (pinDebounceRef.current) clearTimeout(pinDebounceRef.current);
+        pinDebounceRef.current = setTimeout(() => {
+          performPinLookup(cleanPin);
+        }, 350);
+      } else {
+        if (pinDebounceRef.current) clearTimeout(pinDebounceRef.current);
+        pinRequestIdRef.current++;
+        setPinState('idle');
+        setPincodeInfo(null);
+        setPinErrorMsg('');
+        setPinLookupComplete(false);
+        if (!effectiveHasFreeShipping) {
+          setResolvedDeliveryCharge(null);
+          setDeliveryChargeReason('');
+        }
+      }
+    }
   };
 
   const validateForm = (): boolean => {
@@ -207,6 +412,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       errs.pincode = '6-digit Postal PIN code is required.';
     } else if (!/^\d{6}$/.test(cleanPin) || cleanPin.startsWith('0')) {
       errs.pincode = 'PIN code must be exactly 6 valid digits.';
+    } else if (pinState === 'error') {
+      errs.pincode = pinErrorMsg || 'Invalid PIN code. Please re-enter a valid one.';
     }
 
     setAddressErrors(errs);
@@ -220,9 +427,9 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     setCouponMessage('');
     try {
       const result = await couponsService.validateCoupon(
-        clean, 
-        cartSubtotal, 
-        currentUser?.id || null, 
+        clean,
+        cartSubtotal,
+        currentUser?.id || null,
         contactEmail || currentUser?.email || null
       );
       if (result.valid) {
@@ -260,7 +467,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   };
 
   const totalItemsCount = cart.reduce((acc, it) => acc + (it.quantity || 1), 0);
-  const finalPayable = Math.max(0, cartSubtotal - couponDiscount + (hasFreeShipping ? 0 : deliveryCharge));
+  const shippingForTotal = effectiveDeliveryCharge ?? 0;
+  const finalPayable = Math.max(0, cartSubtotal - couponDiscount + shippingForTotal);
 
   const handlePayOnline = async () => {
     if (cart.length === 0 || isProcessingPayment) return;
@@ -270,6 +478,24 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       showNotification({
         type: 'error',
         message: 'Please complete all required delivery details marked in red.'
+      });
+      return;
+    }
+
+    // Warn if PIN lookup is still in progress
+    if (pinState === 'loading') {
+      showNotification({
+        type: 'info',
+        message: 'Please wait while we verify your PIN code...'
+      });
+      return;
+    }
+
+    // Require verified distance-based delivery charge when below free delivery threshold
+    if (!effectiveHasFreeShipping && (effectiveDeliveryCharge === null || pinState === 'error')) {
+      showNotification({
+        type: 'error',
+        message: pinErrorMsg || 'Please enter a valid 6-digit PIN code to calculate delivery charges.'
       });
       return;
     }
@@ -292,6 +518,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
     try {
       // 1. Create server-side order and Razorpay order
+      // Send distanceKm and pincodeInfo to the server for validation
       const paymentOrder = await razorpayService.createPaymentOrder({
         customerId: resolvedCustomerId || currentUser?.id,
         customerEmail: contactEmail || currentUser?.email,
@@ -301,10 +528,17 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         cart: cart,
         subtotal: cartSubtotal,
         discountAmount: couponDiscount,
-        shippingAmount: hasFreeShipping ? 0 : deliveryCharge,
+        shippingAmount: shippingForTotal,
         totalAmount: finalPayable,
-        couponCode: appliedCoupon?.code
-      });
+        couponCode: appliedCoupon?.code,
+        // Extra metadata for server-side delivery fee validation
+        deliveryDistanceKm: pincodeInfo?.distanceKm ?? null,
+        deliveryPincodeInfo: pincodeInfo ? {
+          district: pincodeInfo.district,
+          state: pincodeInfo.state,
+          distanceKm: pincodeInfo.distanceKm
+        } : null
+      } as any);
 
       if (!paymentOrder.success || !paymentOrder.orderId) {
         throw new Error(paymentOrder.error || 'Unable to initialize checkout order.');
@@ -358,7 +592,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   items: receiptItems,
                   subtotal: cartSubtotal,
                   discountAmount: couponDiscount,
-                  shippingAmount: hasFreeShipping ? 0 : deliveryCharge,
+                  shippingAmount: shippingForTotal,
                   shippingAddress: deliveryInfo,
                   deliveryEstimate: 'Estimated Dispatch: 24–48 Hours via BlueDart Air Express'
                 };
@@ -505,7 +739,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             <div className="space-y-4 pt-1">
               <div>
                 <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-700 block mb-1">
-                  Email Address (For Invoicing & Dispatch Alerts) *
+                  Email Address (For Invoicing &amp; Dispatch Alerts) *
                 </label>
                 <input
                   type="email"
@@ -634,7 +868,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
               <div>
                 <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-700 block mb-1">
-                  Flat, House No., Building, Apartment & Street *
+                  Flat, House No., Building, Apartment &amp; Street *
                 </label>
                 <input
                   type="text"
@@ -683,6 +917,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 </div>
               </div>
 
+              {/* City / State / PIN Code row */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-700 block mb-1">
@@ -720,22 +955,86 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   )}
                 </div>
 
+                {/* PIN Code with live lookup indicator */}
                 <div>
                   <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-700 block mb-1">
                     PIN Code *
                   </label>
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={deliveryInfo.pincode}
-                    onChange={(e) => handleInputChange('pincode', e.target.value.replace(/\D/g, ''))}
-                    placeholder="6 Digits (e.g. 560038)"
-                    className={`w-full px-3 py-2 border text-xs focus:outline-none ${
-                      addressErrors.pincode ? 'border-red-500 bg-red-50/50' : 'border-neutral-300 focus:border-neutral-900'
-                    }`}
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={deliveryInfo.pincode}
+                      onChange={(e) => handleInputChange('pincode', e.target.value.replace(/\D/g, ''))}
+                      placeholder="6 Digits (e.g. 560038)"
+                      className={`w-full px-3 py-2 border text-xs focus:outline-none pr-8 ${
+                        addressErrors.pincode
+                          ? 'border-red-500 bg-red-50/50'
+                          : pinState === 'success'
+                          ? 'border-emerald-500 bg-emerald-50/30'
+                          : pinState === 'error'
+                          ? 'border-red-400 bg-red-50/20'
+                          : 'border-neutral-300 focus:border-neutral-900'
+                      }`}
+                    />
+                    {/* Status icon */}
+                    <div className="absolute right-2 top-1/2 -translate-y-1/2">
+                      {pinState === 'loading' && (
+                        <svg className="w-3.5 h-3.5 text-neutral-400 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                        </svg>
+                      )}
+                      {pinState === 'success' && (
+                        <svg className="w-3.5 h-3.5 text-emerald-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                      {pinState === 'error' && (
+                        <svg className="w-3.5 h-3.5 text-red-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                          <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                      )}
+                    </div>
+                  </div>
                   {addressErrors.pincode && (
                     <p className="text-[10px] text-red-600 mt-1 font-bold">{addressErrors.pincode}</p>
+                  )}
+                  {/* PIN lookup result — only show if no field error */}
+                  {!addressErrors.pincode && (
+                    <AnimatePresence mode="wait">
+                      {pinState === 'success' && pincodeInfo && (
+                        <motion.div
+                          key="pin-success"
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0 }}
+                          className="mt-1"
+                        >
+                          <p className="text-[10px] text-emerald-700 font-bold">
+                            {pincodeInfo.postOfficeName && `${pincodeInfo.postOfficeName}, `}
+                            {pincodeInfo.district && `${pincodeInfo.district}, `}
+                            {pincodeInfo.state}
+                          </p>
+                          {pincodeInfo.distanceKm !== null && (
+                            <p className="text-[10px] text-neutral-500">
+                              ~{pincodeInfo.distanceKm.toLocaleString('en-IN')} km from Tirupati (est.)
+                            </p>
+                          )}
+                        </motion.div>
+                      )}
+                      {pinState === 'error' && pinErrorMsg && !addressErrors.pincode && (
+                        <motion.p
+                          key="pin-error"
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0 }}
+                          className="text-[10px] text-red-600 mt-1 font-bold"
+                        >
+                          {pinErrorMsg}
+                        </motion.p>
+                      )}
+                    </AnimatePresence>
                   )}
                 </div>
               </div>
@@ -842,9 +1141,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                       </svg>
                       <span className="font-bold uppercase tracking-wider text-[11px]">Check Available Coupons</span>
                     </div>
-                    <span className="text-[10px] font-bold text-[#E51E2B] uppercase group-hover:underline">
-                      Apply →
-                    </span>
+                    <span className="text-[10px] font-bold text-[#E51E2B] uppercase group-hover:underline">Apply →</span>
                   </button>
 
                   <form onSubmit={handleApplyCoupon} className="flex gap-2">
@@ -870,42 +1167,119 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               )}
             </div>
 
-            {/* Calculations Breakdown */}
+            {/* ── Calculations Breakdown ───────────────────────────────────────── */}
             <div className="space-y-2 text-xs pt-3 border-t border-neutral-200">
               <div className="flex justify-between text-neutral-600">
-                <span>Subtotal</span>
+                <span>Product Subtotal</span>
                 <span className="font-bold text-neutral-900">₹{cartSubtotal.toLocaleString('en-IN')}</span>
               </div>
 
               {couponDiscount > 0 && (
                 <div className="flex justify-between text-emerald-700 font-bold">
-                  <span>Voucher Discount</span>
+                  <span>Discount</span>
                   <span>-₹{couponDiscount.toLocaleString('en-IN')}</span>
                 </div>
               )}
 
+              {/* Delivery charge row with live PIN feedback */}
               <div className="flex justify-between text-neutral-600">
-                <span>Standard Express Shipping</span>
-                {hasFreeShipping ? (
-                  <span className="font-bold text-emerald-700 uppercase">FREE</span>
-                ) : (
-                  <span className="font-bold text-neutral-900">₹{deliveryCharge}</span>
-                )}
+                <div className="flex flex-col">
+                  <span>Delivery Charges</span>
+                  {/* Sub-label: show PIN lookup details */}
+                  {!effectiveHasFreeShipping && (
+                    <AnimatePresence>
+                      {pinState === 'loading' && (
+                        <motion.span
+                          key="loading"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          className="text-[9px] text-neutral-400 mt-0.5 flex items-center gap-1"
+                        >
+                          <svg className="w-2.5 h-2.5 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                          </svg>
+                          Detecting location...
+                        </motion.span>
+                      )}
+                      {pinState === 'success' && pincodeInfo && (
+                        <motion.span
+                          key="success"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          className="text-[9px] text-emerald-600 mt-0.5"
+                        >
+                          {pincodeInfo.distanceKm !== null
+                            ? `${pincodeInfo.state} · ~${pincodeInfo.distanceKm.toLocaleString('en-IN')} km`
+                            : pincodeInfo.state}
+                        </motion.span>
+                      )}
+                      {pinState === 'idle' && !pinLookupComplete && deliveryInfo.pincode && deliveryInfo.pincode.length < 6 && (
+                        <motion.span
+                          key="hint"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          className="text-[9px] text-neutral-400 mt-0.5"
+                        >
+                          Enter full PIN to calculate
+                        </motion.span>
+                      )}
+                    </AnimatePresence>
+                  )}
+                </div>
+
+                <div className="text-right flex flex-col items-end">
+                  {effectiveHasFreeShipping ? (
+                    <span className="font-bold text-emerald-700 uppercase">FREE DELIVERY</span>
+                  ) : pinState === 'loading' ? (
+                    <span className="text-neutral-400 italic text-[10px]">Calculating...</span>
+                  ) : pinState === 'error' ? (
+                    <span className="text-red-600 font-bold text-[10px] uppercase">Unavailable</span>
+                  ) : effectiveDeliveryCharge !== null ? (
+                    <span className="font-bold text-neutral-900">₹{effectiveDeliveryCharge}</span>
+                  ) : (
+                    <span className="text-neutral-400 italic text-[10px]">Enter PIN</span>
+                  )}
+                </div>
               </div>
 
+              {/* Free delivery progress nudge */}
+              {!effectiveHasFreeShipping && (
+                <div className="pt-1">
+                  <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
+                    <span>Add <span className="font-bold text-neutral-700">₹{(FREE_DELIVERY_THRESHOLD - cartSubtotal).toLocaleString('en-IN')}</span> more for free delivery</span>
+                    <span className="font-bold">₹{cartSubtotal.toLocaleString('en-IN')} / ₹{FREE_DELIVERY_THRESHOLD.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="w-full bg-neutral-100 h-1 rounded-full overflow-hidden">
+                    <div
+                      className="bg-neutral-900 h-full transition-all duration-300"
+                      style={{ width: `${Math.min(100, (cartSubtotal / FREE_DELIVERY_THRESHOLD) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="flex justify-between items-baseline pt-3 border-t-2 border-neutral-900 text-neutral-900">
-                <span className="text-sm font-black uppercase">FINAL TOTAL</span>
+                <span className="text-sm font-black uppercase">TOTAL AMOUNT</span>
                 <span className="text-xl font-black text-neutral-900">
                   ₹{finalPayable.toLocaleString('en-IN')}
                 </span>
               </div>
+
+              {/* Delivery charge transparency note */}
+              {!effectiveHasFreeShipping && pinState === 'success' && pincodeInfo?.distanceKm !== null && (
+                <p className="text-[9px] text-neutral-400 leading-relaxed">
+                  Delivery charge calculated based on {pincodeInfo?.distanceType === 'road' ? 'road distance' : 'estimated distance'} (~{pincodeInfo?.distanceKm?.toLocaleString('en-IN')} km) from our dispatch hub in Tirupati, AP.
+                </p>
+              )}
             </div>
 
             {/* Main Action Button */}
             <button
               type="button"
               onClick={handlePayOnline}
-              disabled={isProcessingPayment}
+              disabled={isProcessingPayment || pinState === 'loading'}
               className="w-full py-4 bg-neutral-900 hover:bg-[#E51E2B] text-white text-xs font-black uppercase tracking-widest transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
               {isProcessingPayment ? (
@@ -915,6 +1289,13 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                     <path d="M12 2a10 10 0 0 1 10 10" />
                   </svg>
                   <span>CONNECTING GATEWAY...</span>
+                </>
+              ) : pinState === 'loading' ? (
+                <>
+                  <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                  </svg>
+                  <span>VERIFYING PIN CODE...</span>
                 </>
               ) : (
                 <>

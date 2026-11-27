@@ -108,6 +108,12 @@ export const razorpayService = {
     shippingAmount: number;
     totalAmount: number;
     couponCode?: string;
+    deliveryDistanceKm?: number | null;
+    deliveryPincodeInfo?: {
+      district?: string;
+      state?: string;
+      distanceKm?: number | null;
+    } | null;
   }): Promise<PaymentOrderResult> {
     const items = params.cart.map((it) => ({
       productId: it.id,
@@ -130,7 +136,9 @@ export const razorpayService = {
       discountAmount: params.discountAmount,
       shippingAmount: params.shippingAmount,
       totalAmount: params.totalAmount,
-      couponCode: params.couponCode
+      couponCode: params.couponCode,
+      deliveryDistanceKm: params.deliveryDistanceKm ?? null,
+      deliveryPincodeInfo: params.deliveryPincodeInfo ?? null
     };
 
     if (isInsForgeConfigured()) {
@@ -159,6 +167,25 @@ export const razorpayService = {
 
         if (error) {
           console.warn('Edge function razorpay-checkout note:', error);
+          const errMsg = (data && data.error) || error.message || '';
+          if (
+            errMsg.includes('mismatch') ||
+            errMsg.includes('Invalid') ||
+            errMsg.includes('already_redeemed') ||
+            errMsg.includes('Missing required') ||
+            errMsg.includes('Bag cannot be empty')
+          ) {
+            return {
+              success: false,
+              orderId: '',
+              orderNumber: '',
+              razorpayOrderId: '',
+              amount: 0,
+              currency: 'INR',
+              keyId: '',
+              error: errMsg
+            };
+          }
         }
       } catch (err: any) {
         console.warn('Edge function invoke error, falling back to direct DB order creation:', err);
@@ -221,7 +248,7 @@ export const razorpayService = {
         shipping_amount: params.shippingAmount || 0,
         total_amount: params.totalAmount,
         order_status: 'pending',
-        payment_status: 'unpaid',
+        payment_status: 'pending',
         coupon_code: params.couponCode || null,
         reservation_expires_at: reservationExpiresAt,
         admin_notes: itemsSummary,

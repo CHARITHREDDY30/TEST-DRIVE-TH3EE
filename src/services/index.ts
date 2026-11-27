@@ -17,3 +17,4 @@ export * from './loyalty.service';
 export * from './shareAnalytics.service';
 export * from './seo.service';
 export * from './analytics.service';
+export * from './pincode.service';
