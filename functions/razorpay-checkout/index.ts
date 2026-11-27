@@ -175,9 +175,9 @@ function haversineKmServer(lat1: number, lng1: number, lat2: number, lng2: numbe
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLng / 2) *
-      Math.sin(dLng / 2);
+    Math.cos((lat2 * Math.PI) / 180) *
+    Math.sin(dLng / 2) *
+    Math.sin(dLng / 2);
   return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 10) / 10;
 }
 
@@ -235,7 +235,7 @@ async function resolvePincodeServer(pincode: string): Promise<ServerPincodeResol
         }
       }
     }
-  } catch {}
+  } catch { }
 
   // 2. Fallback: api.postalpincode.in + district/state centroid
   if (lat === null || lng === null) {
@@ -275,7 +275,7 @@ async function resolvePincodeServer(pincode: string): Promise<ServerPincodeResol
           }
         }
       }
-    } catch {}
+    } catch { }
   }
 
   if (lat === null || lng === null) {
@@ -298,7 +298,7 @@ async function resolvePincodeServer(pincode: string): Promise<ServerPincodeResol
         distanceKm = Math.round((meters / 1000) * 10) / 10;
       }
     }
-  } catch {}
+  } catch { }
 
   if (distanceKm === null) {
     distanceKm = haversineKmServer(TIRUPATI_LAT, TIRUPATI_LNG, lat, lng);
@@ -628,8 +628,8 @@ export default async function (req: Request): Promise<Response> {
       const resolvedDistanceKm = serverPinLookup?.distanceKm !== undefined && serverPinLookup?.distanceKm !== null
         ? serverPinLookup.distanceKm
         : (typeof payload.deliveryDistanceKm === 'number' && !isNaN(payload.deliveryDistanceKm)
-            ? payload.deliveryDistanceKm
-            : null);
+          ? payload.deliveryDistanceKm
+          : null);
 
       if (calculatedSubtotal < FREE_DELIVERY_THRESHOLD && resolvedDistanceKm === null) {
         return new Response(
@@ -748,8 +748,8 @@ export default async function (req: Request): Promise<Response> {
         _delivery_pricing_basis: calculatedSubtotal >= FREE_DELIVERY_THRESHOLD
           ? `Free delivery threshold (subtotal >= ₹${FREE_DELIVERY_THRESHOLD})`
           : clientDistanceKm !== null
-          ? `${serverPinLookup?.distanceType === 'estimated' ? 'Estimated' : 'Road'} distance ${clientDistanceKm}km from Tirupati, AP`
-          : 'Unavailable',
+            ? `${serverPinLookup?.distanceType === 'estimated' ? 'Estimated' : 'Road'} distance ${clientDistanceKm}km from Tirupati, AP`
+            : 'Unavailable',
         _delivery_pincode_district: serverPinLookup?.district ?? payload.deliveryPincodeInfo?.district ?? null,
         _delivery_pincode_state: serverPinLookup?.state ?? payload.deliveryPincodeInfo?.state ?? null
       };

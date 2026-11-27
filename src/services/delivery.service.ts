@@ -25,11 +25,11 @@ const LOCAL_STORAGE_DELIVERY_KEY = 'th3ee_delivery_settings';
  * placeholder. The final charge is calculated and locked server-side.
  */
 export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
-  defaultFee: 49,                 // Shown before PIN verification
+  defaultFee: 49,                 // Base fallback rate when distance is unavailable
   distanceUnit: 'km',
-  distancePricingEnabled: true,   // Always ON for TH3EE
-  freeDeliveryThreshold: 1499,    // ₹1,499 and above = FREE delivery
-  maxServiceableDistanceKm: 0,    // 0 = all-India (no limit)
+  distancePricingEnabled: true,   // Always ON for TH3EE Tirupati distance slabs
+  freeDeliveryThreshold: 1499,    // Orders >= ₹1,499 qualify for FREE delivery
+  maxServiceableDistanceKm: 0,    // 0 = all-India (extended slabs apply > 3,000 km)
   allowManualOverrides: true,
   pricingRules: [
     {
@@ -43,7 +43,7 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
     {
       id: 'rule-regional-51-500',
       name: 'South India Regional Band (51–500 km)',
-      minDistanceKm: 51,
+      minDistanceKm: 50.01,
       maxDistanceKm: 500,
       fee: 99,
       isEnabled: true
@@ -51,7 +51,7 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
     {
       id: 'rule-mid-501-1000',
       name: 'Mid-Country Band (501–1,000 km)',
-      minDistanceKm: 501,
+      minDistanceKm: 500.01,
       maxDistanceKm: 1000,
       fee: 149,
       isEnabled: true
@@ -59,7 +59,7 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
     {
       id: 'rule-north-1001-1500',
       name: 'North India Band (1,001–1,500 km)',
-      minDistanceKm: 1001,
+      minDistanceKm: 1000.01,
       maxDistanceKm: 1500,
       fee: 200,
       isEnabled: true
@@ -67,7 +67,7 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
     {
       id: 'rule-far-1501-2000',
       name: 'Far North Band (1,501–2,000 km)',
-      minDistanceKm: 1501,
+      minDistanceKm: 1500.01,
       maxDistanceKm: 2000,
       fee: 249,
       isEnabled: true
@@ -75,7 +75,7 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
     {
       id: 'rule-vfar-2001-2500',
       name: 'Remote Band (2,001–2,500 km)',
-      minDistanceKm: 2001,
+      minDistanceKm: 2000.01,
       maxDistanceKm: 2500,
       fee: 299,
       isEnabled: true
@@ -83,13 +83,20 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
     {
       id: 'rule-extreme-2501-3000',
       name: 'Extreme Remote Band (2,501–3,000 km)',
-      minDistanceKm: 2501,
+      minDistanceKm: 2500.01,
       maxDistanceKm: 3000,
       fee: 349,
       isEnabled: true
     }
   ],
-  serviceableZones: ['All India']
+  serviceableZones: [
+    'Bangalore Urban',
+    'Bangalore Rural',
+    'Hyderabad',
+    'Mumbai',
+    'Chennai',
+    'All India Express Courier'
+  ]
 };
 
 export interface DeliveryCalculationResult {
