@@ -5856,6 +5856,7 @@ function SecretAtelierAdminView({
 
   const [reportsSummary, setReportsSummary] = useState<any>(null);
   const [reportsLoading, setReportsLoading] = useState(false);
+  const [couponsCount, setCouponsCount] = useState(0);
 
   useEffect(function() {
     if (isUnlocked) {
@@ -6344,7 +6345,7 @@ function SecretAtelierAdminView({
           { id: "orders", label: "Orders & Tracking (" + ordersList.length + ")", icon: Truck },
           { id: "custom_orders", label: "Custom Orders", icon: Sparkles },
           { id: "size_charts", label: "Size Charts & Fit", icon: Ruler },
-          { id: "coupons", label: "Coupons (" + couponsList.length + ")", icon: Tag },
+          { id: "coupons", label: "Coupons (" + couponsCount + ")", icon: Tag },
           { id: "loyalty", label: "Reward Club", icon: Award },
           { id: "reports", label: "Sales & Performance", icon: BarChart3 },
           { id: "settings", label: "Store Identity & WhatsApp", icon: SlidersHorizontal }
@@ -7337,6 +7338,7 @@ function SecretAtelierAdminView({
           productsList={productsList}
           universeCategoriesList={universeCategoriesList}
           showNotification={showNotification}
+          onCouponsCountChange={setCouponsCount}
         />
       )}
 
