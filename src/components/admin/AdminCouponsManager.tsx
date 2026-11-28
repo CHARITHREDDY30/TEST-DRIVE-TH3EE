@@ -689,15 +689,19 @@ export const AdminCouponsManager: React.FC<AdminCouponsManagerProps> = ({
 
                         <td className="p-3 text-[11px]">
                           {coupon.applicabilityType === 'products' ? (
-                            <span className="font-bold text-neutral-800">
-                              Products ({coupon.productIds?.length || 0})
+                            <span className={`font-bold ${(coupon.productIds?.length || 0) === 0 ? 'text-amber-600' : 'text-neutral-800'}`}>
+                              {(coupon.productIds?.length || 0) === 0
+                                ? '⚠ Specific Products (0 selected)'
+                                : `Specific Products (${coupon.productIds!.length})`}
                             </span>
                           ) : coupon.applicabilityType === 'categories' ? (
-                            <span className="font-bold text-neutral-800">
-                              Categories ({coupon.categoryKeys?.length || 0})
+                            <span className={`font-bold ${(coupon.categoryKeys?.length || 0) === 0 ? 'text-amber-600' : 'text-neutral-800'}`}>
+                              {(coupon.categoryKeys?.length || 0) === 0
+                                ? '⚠ Specific Categories (0 selected)'
+                                : `Specific Categories (${coupon.categoryKeys!.length})`}
                             </span>
                           ) : (
-                            <span className="text-neutral-600">All Products</span>
+                            <span className="font-semibold text-neutral-700">All Products</span>
                           )}
                           {coupon.isFirstOrderOnly && (
                             <span className="block text-[9px] text-amber-700 font-bold uppercase mt-0.5">
@@ -1194,7 +1198,7 @@ export const AdminCouponsManager: React.FC<AdminCouponsManagerProps> = ({
               {/* SECTION 2 – VISIBILITY */}
               <section className="space-y-3 border-b border-neutral-200 pb-5">
                 <h4 className="text-[11px] font-black uppercase tracking-wider text-neutral-900">
-                  2. Coupon Visibility
+                  2. Coupon Visibility <span className="font-normal text-neutral-500">(Independent of Marketing Category)</span>
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
@@ -1292,7 +1296,7 @@ export const AdminCouponsManager: React.FC<AdminCouponsManagerProps> = ({
               {/* SECTION 4 – PRODUCT APPLICABILITY */}
               <section className="space-y-3 border-b border-neutral-200 pb-5">
                 <h4 className="text-[11px] font-black uppercase tracking-wider text-neutral-900">
-                  4. Product Applicability
+                  4. Product Applicability <span className="font-normal text-neutral-500">(Independent of Visibility &amp; Category)</span>
                 </h4>
                 <div className="grid grid-cols-3 gap-2">
                   {[
@@ -1314,6 +1318,18 @@ export const AdminCouponsManager: React.FC<AdminCouponsManagerProps> = ({
                     </button>
                   ))}
                 </div>
+
+                {formState.applicabilityType === 'products' && (formState.productIds || []).length === 0 && (
+                  <p className="text-[11px] text-amber-800 font-bold bg-amber-50 border border-amber-300 p-2.5">
+                    ⚠ Select at least one product below, or switch to All Products before saving.
+                  </p>
+                )}
+
+                {formState.applicabilityType === 'categories' && (formState.categoryKeys || []).length === 0 && (
+                  <p className="text-[11px] text-amber-800 font-bold bg-amber-50 border border-amber-300 p-2.5">
+                    ⚠ Select at least one category below, or switch to All Products before saving.
+                  </p>
+                )}
 
                 {formState.applicabilityType === 'products' && (
                   <div className="border border-neutral-300 p-3 space-y-2 bg-neutral-50">

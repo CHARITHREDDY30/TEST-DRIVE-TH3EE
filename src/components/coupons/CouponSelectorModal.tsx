@@ -78,10 +78,11 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
   }, [appliedCoupons, appliedCoupon]);
 
   const visibleOffers = useMemo(() => {
-    // Show applicable public offers, plus locked offers ONLY when configured with showLockedOffer=true and minimum threshold shortfall > 0
+    // Show eligible coupons always.
+    // Show locked/ineligible coupons when show_locked_offer=true — regardless of eligibleAmount,
+    // so customers see WHY a coupon isn't applying (shortfall, no eligible products, etc.)
     return offers.filter(
-      (c) => c.isEligible || (c.showLockedOffer && c.shortfallAmount > 0 && c.eligibleAmount > 0) ||
-        (c.showLockedOffer && c.shortfallAmount > 0 && c.applicabilityType === 'all')
+      (c) => c.isEligible || (c.showLockedOffer && !c.isEligible)
     );
   }, [offers]);
 
@@ -369,11 +370,17 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
                         ) : (
                           <div className="flex items-center justify-between text-neutral-500">
                             <span className="text-amber-700 font-bold">
-                              Add items worth ₹{shortfall.toLocaleString('en-IN')} more to unlock
+                              {coupon.ineligibleReason
+                                ? coupon.ineligibleReason
+                                : shortfall > 0
+                                ? `Add items worth ₹${shortfall.toLocaleString('en-IN')} more to unlock`
+                                : 'Conditions not met for your current bag'}
                             </span>
-                            <span className="font-mono text-neutral-400">
-                              Min: ₹{minReq.toLocaleString('en-IN')}
-                            </span>
+                            {minReq > 0 && shortfall > 0 && (
+                              <span className="font-mono text-neutral-400">
+                                Min: ₹{minReq.toLocaleString('en-IN')}
+                              </span>
+                            )}
                           </div>
                         )}
 
