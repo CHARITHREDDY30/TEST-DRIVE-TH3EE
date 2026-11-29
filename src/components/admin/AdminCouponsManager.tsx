@@ -83,11 +83,27 @@ function toLocalDatetimeInput(iso?: string): string {
   }
 }
 
+function getIstEndOfDayMs(iso?: string): number | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return null;
+  // Format calendar date in Asia/Kolkata (YYYY-MM-DD) and compare at 23:59:59 IST
+  const istDateStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(d);
+  const eod = new Date(`${istDateStr}T23:59:59+05:30`);
+  return isNaN(eod.getTime()) ? d.getTime() : eod.getTime();
+}
+
 function getCouponLifecycleStatus(coupon: Coupon): 'active' | 'inactive' | 'expired' | 'scheduled' | 'exhausted' {
   if (!coupon.isActive) return 'inactive';
   const now = Date.now();
   if (coupon.startsAt && new Date(coupon.startsAt).getTime() > now) return 'scheduled';
-  if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < now) return 'expired';
+  const expMs = getIstEndOfDayMs(coupon.expiresAt);
+  if (expMs !== null && expMs < now) return 'expired';
   if (coupon.usageLimit != null && coupon.usageLimit > 0 && coupon.usageCount >= coupon.usageLimit) {
     return 'exhausted';
   }
@@ -105,6 +121,9 @@ export const AdminCouponsManager: React.FC<AdminCouponsManagerProps> = ({
   const [categories, setCategories] = useState<CouponCategory[]>([]);
   const [redemptions, setRedemptions] = useState<any[]>([]);
   const [analytics, setAnalytics] = useState<CouponAnalyticsReport | null>(null);
+  const [dbProductRefs, setDbProductRefs] = useState<
+    Array<{ id: string; legacyId?: string; slug?: string; name: string; price: number }>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -150,16 +169,18 @@ export const AdminCouponsManager: React.FC<AdminCouponsManagerProps> = ({
     setLoading(true);
     try {
       const { start, end } = getAnalyticsDates();
-      const [cList, catList, redList, rep] = await Promise.all([
+      const [cList, catList, redList, rep, prodRefs] = await Promise.all([
         couponsService.getCoupons(),
         couponsService.getCouponCategories(),
         couponsService.getCouponRedemptions(),
-        couponsService.getCouponAnalytics(start, end)
+        couponsService.getCouponAnalytics(start, end),
+        couponsService.getCatalogProductRefs()
       ]);
       setCoupons(cList);
       setCategories(catList);
       setRedemptions(redList);
       setAnalytics(rep);
+      setDbProductRefs(prodRefs);
       onCouponsCountChange?.(cList.length);
     } catch (err: any) {
       showNotification({ type: 'error', message: err?.message || 'Failed to load coupon data' });
@@ -213,7 +234,10 @@ export const AdminCouponsManager: React.FC<AdminCouponsManagerProps> = ({
     const activeCoupons = coupons.filter((c) => getCouponLifecycleStatus(c) === 'active').length;
     const publicCoupons = coupons.filter((c) => c.visibility === 'public').length;
     const privateCoupons = coupons.filter((c) => c.visibility === 'private').length;
-    const expiredCoupons = coupons.filter((c) => c.expiresAt && new Date(c.expiresAt).getTime() < now).length;
+    const expiredCoupons = coupons.filter((c) => {
+      const expMs = getIstEndOfDayMs(c.expiresAt);
+      return expMs !== null && expMs < now;
+    }).length;
     const completedReds = redemptions.filter((r) => r.status === 'completed');
     const totalRedemptions = analytics?.summary?.totalRedemptions ?? completedReds.length;
     const totalDiscountGiven = analytics?.summary?.totalDiscountGiven ??
@@ -1346,7 +1370,7 @@ export const AdminCouponsManager: React.FC<AdminCouponsManagerProps> = ({
                       />
                     </div>
                     <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {productsList
+                      {(dbProductRefs.length > 0 ? dbProductRefs : productsList)
                         .filter((p) => !productSearch.trim() || p.name.toLowerCase().includes(productSearch.toLowerCase()))
                         .map((prod) => {
                           const checked = (formState.productIds || []).includes(prod.id);

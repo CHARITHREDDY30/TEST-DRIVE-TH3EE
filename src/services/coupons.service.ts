@@ -198,6 +198,31 @@ function serializeCartItemsForRpc(items?: CartItem[] | any[]) {
 
 export const couponsService = {
   /**
+   * Admin: fetches canonical DB product UUIDs + legacy_id/slug for product restriction selection.
+   */
+  async getCatalogProductRefs(): Promise<Array<{ id: string; legacyId?: string; slug?: string; name: string; price: number }>> {
+    if (!isInsForgeConfigured()) return [];
+    try {
+      const { data, error } = await insforge.database
+        .from('products')
+        .select('id, legacy_id, slug, name, selling_price')
+        .order('name', { ascending: true });
+      if (!error && Array.isArray(data)) {
+        return data.map((r: any) => ({
+          id: r.id,
+          legacyId: r.legacy_id || undefined,
+          slug: r.slug || undefined,
+          name: r.name || 'Untitled Product',
+          price: Number(r.selling_price ?? 0)
+        }));
+      }
+    } catch (err) {
+      console.warn('Catalog product refs fetch warning:', err);
+    }
+    return [];
+  },
+
+  /**
    * Admin: fetches all coupons (public + private) with category, campaign, and restriction joins.
    */
   async getCoupons(): Promise<Coupon[]> {
@@ -650,35 +675,95 @@ export const couponsService = {
     const couponId = savedRow.id;
 
     // 3. Sync product & category restrictions
-    await insforge.database.from('coupon_product_restrictions').delete().eq('coupon_id', couponId);
-    if (dbPayload.applicability_type === 'products' && Array.isArray(coupon.productIds) && coupon.productIds.length > 0) {
+    const { error: delProdErr } = await insforge.database
+      .from('coupon_product_restrictions')
+      .delete()
+      .eq('coupon_id', couponId);
+    if (delProdErr) throw new Error(delProdErr.message || 'Failed to clear existing product restrictions');
+
+    if (dbPayload.applicability_type === 'products') {
+      const rawIds = Array.isArray(coupon.productIds)
+        ? coupon.productIds.map((pid) => String(pid || '').trim()).filter(Boolean)
+        : [];
+      if (rawIds.length === 0) {
+        throw new Error('Select at least one product for Specific Products applicability.');
+      }
+
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      const validProdRows = coupon.productIds
-        .filter((pid) => uuidPattern.test(String(pid)))
-        .map((pid) => ({ coupon_id: couponId, product_id: pid }));
-      if (validProdRows.length > 0) {
-        const { error: prodRestErr } = await insforge.database
-          .from('coupon_product_restrictions')
-          .insert(validProdRows);
-        if (prodRestErr) console.warn('Product restrictions sync notice:', prodRestErr.message);
+      const resolvedUuidSet = new Set<string>();
+      const nonUuidRefs: string[] = [];
+
+      for (const pid of rawIds) {
+        if (uuidPattern.test(pid)) {
+          resolvedUuidSet.add(pid);
+        } else {
+          nonUuidRefs.push(pid);
+        }
+      }
+
+      // Resolve legacy_id / slug references to canonical products.id UUIDs
+      if (nonUuidRefs.length > 0) {
+        const { data: prodRows, error: prodLookupErr } = await insforge.database
+          .from('products')
+          .select('id, legacy_id, slug');
+        if (prodLookupErr) {
+          throw new Error(prodLookupErr.message || 'Failed to resolve selected products.');
+        }
+        if (Array.isArray(prodRows)) {
+          for (const row of prodRows) {
+            if (
+              nonUuidRefs.includes(String(row.legacy_id || '')) ||
+              nonUuidRefs.includes(String(row.slug || '')) ||
+              nonUuidRefs.includes(String(row.id || ''))
+            ) {
+              resolvedUuidSet.add(row.id);
+            }
+          }
+        }
+      }
+
+      const validProdRows = Array.from(resolvedUuidSet).map((pid) => ({
+        coupon_id: couponId,
+        product_id: pid
+      }));
+
+      if (validProdRows.length === 0) {
+        throw new Error('Could not resolve selected products to database product IDs.');
+      }
+
+      const { error: prodRestErr } = await insforge.database
+        .from('coupon_product_restrictions')
+        .insert(validProdRows);
+      if (prodRestErr) {
+        throw new Error(prodRestErr.message || 'Failed to save product restrictions.');
       }
     }
 
-    await insforge.database.from('coupon_category_restrictions').delete().eq('coupon_id', couponId);
-    if (dbPayload.applicability_type === 'categories' && Array.isArray(coupon.categoryKeys) && coupon.categoryKeys.length > 0) {
-      const catRows = coupon.categoryKeys
-        .filter((ck) => ck && ck.key && ck.key.trim())
-        .map((ck) => ({
-          coupon_id: couponId,
-          category_key: ck.key.trim(),
-          category_label: ck.label?.trim() || ck.key.trim(),
-          product_category_id: ck.productCategoryId || null
-        }));
-      if (catRows.length > 0) {
-        const { error: catRestErr } = await insforge.database
-          .from('coupon_category_restrictions')
-          .insert(catRows);
-        if (catRestErr) console.warn('Category restrictions sync notice:', catRestErr.message);
+    const { error: delCatErr } = await insforge.database
+      .from('coupon_category_restrictions')
+      .delete()
+      .eq('coupon_id', couponId);
+    if (delCatErr) throw new Error(delCatErr.message || 'Failed to clear existing category restrictions');
+
+    if (dbPayload.applicability_type === 'categories') {
+      const catRows = Array.isArray(coupon.categoryKeys)
+        ? coupon.categoryKeys
+            .filter((ck) => ck && ck.key && ck.key.trim())
+            .map((ck) => ({
+              coupon_id: couponId,
+              category_key: ck.key.trim(),
+              category_label: ck.label?.trim() || ck.key.trim(),
+              product_category_id: ck.productCategoryId || null
+            }))
+        : [];
+      if (catRows.length === 0) {
+        throw new Error('Select at least one category for Specific Categories applicability.');
+      }
+      const { error: catRestErr } = await insforge.database
+        .from('coupon_category_restrictions')
+        .insert(catRows);
+      if (catRestErr) {
+        throw new Error(catRestErr.message || 'Failed to save category restrictions.');
       }
     }
 
