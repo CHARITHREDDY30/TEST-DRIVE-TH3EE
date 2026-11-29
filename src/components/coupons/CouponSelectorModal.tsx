@@ -390,9 +390,6 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
                             • {coupon.maximumUsagePerCustomer ? `Max ${coupon.maximumUsagePerCustomer} use(s)/customer` : 'Multi-use eligible'}
                           </span>
                           {coupon.isFirstOrderOnly && <span>• First order only</span>}
-                          {coupon.maximumDiscount && (
-                            <span>• Max discount ₹{coupon.maximumDiscount}</span>
-                          )}
                           <span>• {renderApplicabilityNote(coupon)}</span>
                         </div>
                       </div>
