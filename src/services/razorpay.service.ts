@@ -174,30 +174,36 @@ export const razorpayService = {
           };
         }
 
-        if (error) {
-          console.warn('Edge function razorpay-checkout note:', error);
-          const errMsg = (data && data.error) || error.message || '';
-          if (
-            errMsg.includes('mismatch') ||
-            errMsg.includes('Invalid') ||
-            errMsg.includes('already_redeemed') ||
-            errMsg.includes('Missing required') ||
-            errMsg.includes('Bag cannot be empty')
-          ) {
-            return {
-              success: false,
-              orderId: '',
-              orderNumber: '',
-              razorpayOrderId: '',
-              amount: 0,
-              currency: 'INR',
-              keyId: '',
-              error: errMsg
-            };
-          }
+        if (error || !data?.success) {
+          const errMsg =
+            (data && data.error) ||
+            (error as any)?.context?.error ||
+            error?.message ||
+            'Unable to initialize Razorpay payment order.';
+          console.error('Edge function razorpay-checkout error:', errMsg);
+          return {
+            success: false,
+            orderId: '',
+            orderNumber: '',
+            razorpayOrderId: '',
+            amount: 0,
+            currency: 'INR',
+            keyId: '',
+            error: errMsg
+          };
         }
       } catch (err: any) {
-        console.warn('Edge function invoke error, falling back to direct DB order creation:', err);
+        console.error('Edge function invoke error:', err);
+        return {
+          success: false,
+          orderId: '',
+          orderNumber: '',
+          razorpayOrderId: '',
+          amount: 0,
+          currency: 'INR',
+          keyId: '',
+          error: err?.message || 'Unable to connect to payment server. Please try again.'
+        };
       }
     }
 
@@ -483,14 +489,14 @@ export const razorpayService = {
 
     // Verify valid Razorpay Key ID
     if (!keyToUse || keyToUse === 'rzp_test_placeholder' || keyToUse.startsWith('rzp_test_...')) {
-      const configMsg = 'Razorpay Test Key ID is not configured. Please add VITE_RAZORPAY_KEY_ID=rzp_test_... in .env and configure RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET in InsForge project secrets.';
+      const configMsg = 'Razorpay payment gateway key is not configured. Please check InsForge live payment credentials.';
       callbacks.onError?.(new Error(configMsg));
       return;
     }
 
     // Verify valid Razorpay Order ID
-    if (!options.razorpayOrderId || options.razorpayOrderId.startsWith('order_mock_')) {
-      const orderMsg = 'A valid Razorpay Test order ID was not returned by the backend. Ensure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are configured in InsForge secrets.';
+    if (options.isMock || !options.razorpayOrderId || options.razorpayOrderId.startsWith('order_mock_')) {
+      const orderMsg = 'A valid Razorpay order ID was not returned by the backend. Please try again or contact support.';
       callbacks.onError?.(new Error(orderMsg));
       return;
     }

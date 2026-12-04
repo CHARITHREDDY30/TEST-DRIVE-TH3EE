@@ -372,25 +372,24 @@ export default async function (req: Request): Promise<Response> {
     const insforgeUrl = Deno.env.get('INSFORGE_BASE_URL') || Deno.env.get('VITE_INSFORGE_URL') || '';
     const anonKey = Deno.env.get('ANON_KEY') || Deno.env.get('INSFORGE_ANON_KEY') || Deno.env.get('VITE_INSFORGE_ANON_KEY') || '';
 
-    // Read Razorpay credentials from InsForge project secrets with support for all naming conventions
-    const razorpayKeyId =
-      Deno.env.get('RAZORPAY_TEST_KEY_ID') ||
-      Deno.env.get('RAZORPAY_KEY_ID') ||
-      Deno.env.get('VITE_RAZORPAY_KEY_ID') ||
-      Deno.env.get('RAZORPAY_LIVE_KEY_ID') ||
-      '';
+    // Read Razorpay credentials from InsForge project secrets.
+    // Prioritize LIVE keys when RAZORPAY_MODE=live or when live keys are configured (unless RAZORPAY_MODE=test).
+    const rawMode = (Deno.env.get('RAZORPAY_MODE') || '').trim().toLowerCase();
+    const liveKeyId = Deno.env.get('RAZORPAY_LIVE_KEY_ID') || '';
+    const liveKeySecret = Deno.env.get('RAZORPAY_LIVE_KEY_SECRET') || '';
+    const useLive = rawMode === 'live' || (rawMode !== 'test' && Boolean(liveKeyId && liveKeySecret));
 
-    const razorpayKeySecret =
-      Deno.env.get('RAZORPAY_TEST_KEY_SECRET') ||
-      Deno.env.get('RAZORPAY_KEY_SECRET') ||
-      Deno.env.get('RAZORPAY_LIVE_KEY_SECRET') ||
-      '';
+    const razorpayKeyId = useLive
+      ? (liveKeyId || Deno.env.get('RAZORPAY_KEY_ID') || Deno.env.get('VITE_RAZORPAY_KEY_ID') || '')
+      : (Deno.env.get('RAZORPAY_TEST_KEY_ID') || Deno.env.get('RAZORPAY_KEY_ID') || Deno.env.get('VITE_RAZORPAY_KEY_ID') || '');
 
-    const razorpayWebhookSecret =
-      Deno.env.get('RAZORPAY_TEST_WEBHOOK_SECRET') ||
-      Deno.env.get('RAZORPAY_WEBHOOK_SECRET') ||
-      Deno.env.get('RAZORPAY_LIVE_WEBHOOK_SECRET') ||
-      razorpayKeySecret;
+    const razorpayKeySecret = useLive
+      ? (liveKeySecret || Deno.env.get('RAZORPAY_KEY_SECRET') || '')
+      : (Deno.env.get('RAZORPAY_TEST_KEY_SECRET') || Deno.env.get('RAZORPAY_KEY_SECRET') || '');
+
+    const razorpayWebhookSecret = useLive
+      ? (Deno.env.get('RAZORPAY_LIVE_WEBHOOK_SECRET') || Deno.env.get('RAZORPAY_WEBHOOK_SECRET') || razorpayKeySecret)
+      : (Deno.env.get('RAZORPAY_TEST_WEBHOOK_SECRET') || Deno.env.get('RAZORPAY_WEBHOOK_SECRET') || razorpayKeySecret);
 
     const client = createClient({
       baseUrl: insforgeUrl,
@@ -639,6 +638,13 @@ export default async function (req: Request): Promise<Response> {
     if (body.action === 'create-order') {
       const payload = body as CreateOrderPayload;
 
+      if (!razorpayKeyId || !razorpayKeySecret) {
+        return new Response(
+          JSON.stringify({ error: 'Razorpay payment gateway credentials are not configured on the server.' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
       // Validate compulsory fields
       if (!payload.customerName || !payload.customerPhone || !payload.shippingAddress) {
         return new Response(
@@ -762,11 +768,14 @@ export default async function (req: Request): Promise<Response> {
       }
 
       // ── Authoritative Server-Side Coupon Validation & Discount Calculation ─────
-      // Supports single couponCode or stacked appliedCoupons; never trusts client discountAmount.
+      // Supports single couponCode or stacked appliedCoupons (string[] or { code }[]); never trusts client discountAmount.
       const normalizedCodes: string[] = Array.isArray(payload.appliedCoupons) && payload.appliedCoupons.length > 0
-        ? payload.appliedCoupons.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean)
+        ? payload.appliedCoupons
+            .map((c: any) => (typeof c === 'string' ? c : c?.code || ''))
+            .map((s: string) => s.trim().toUpperCase())
+            .filter(Boolean)
         : (payload.couponCode
-            ? String(payload.couponCode).split(',').map((c) => c.trim().toUpperCase()).filter(Boolean)
+            ? String(payload.couponCode).split(/[+,]/).map((c) => c.trim().toUpperCase()).filter(Boolean)
             : []);
 
       let serverDiscount = 0;
@@ -985,6 +994,14 @@ export default async function (req: Request): Promise<Response> {
         const rzpData = await rzpRes.json();
         const razorpayOrderId = rzpData.id;
 
+        // Persist razorpay_order_id on the order row for webhook reconciliation
+        try {
+          await client.database
+            .from('orders')
+            .update({ razorpay_order_id: razorpayOrderId, updated_at: new Date().toISOString() })
+            .eq('id', orderId);
+        } catch {}
+
         return new Response(
           JSON.stringify({
             success: true,
@@ -994,6 +1011,7 @@ export default async function (req: Request): Promise<Response> {
             amount: amountInPaise,
             currency: 'INR',
             keyId: razorpayKeyId,
+            mode: useLive ? 'live' : 'test',
             isMock: false,
             hasCredentials: true
           }),
@@ -1006,6 +1024,63 @@ export default async function (req: Request): Promise<Response> {
           { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
+    }
+
+    // --------------------------------------------------------------------------
+    // ACTION: CREATE CUSTOM ORDER (Creates real Razorpay order for custom apparel quote)
+    // --------------------------------------------------------------------------
+    if (body.action === 'create-custom-order') {
+      if (!razorpayKeyId || !razorpayKeySecret) {
+        return new Response(
+          JSON.stringify({ error: 'Razorpay payment gateway credentials are not configured on the server.' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const amountInRupees = Number(body.amount || 0);
+      const amountInPaise = Math.round(amountInRupees * 100);
+      if (amountInPaise < 100) {
+        return new Response(
+          JSON.stringify({ error: 'Invalid payable amount for custom order.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const receipt = String(body.requestNumber || `CUSTOM-${Date.now()}`).slice(0, 40);
+      const authString = btoa(`${razorpayKeyId}:${razorpayKeySecret}`);
+      const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Basic ${authString}`
+        },
+        body: JSON.stringify({
+          amount: amountInPaise,
+          currency: 'INR',
+          receipt,
+          notes: {
+            custom_request_id: String(body.requestId || ''),
+            request_number: receipt
+          }
+        })
+      });
+      if (!rzpRes.ok) {
+        const errJson = await rzpRes.json().catch(() => ({}));
+        return new Response(
+          JSON.stringify({ error: errJson?.error?.description || 'Failed to create Razorpay order for custom quote.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const rzpData = await rzpRes.json();
+      return new Response(
+        JSON.stringify({
+          success: true,
+          razorpayOrderId: rzpData.id,
+          amount: amountInPaise,
+          currency: 'INR',
+          keyId: razorpayKeyId,
+          mode: useLive ? 'live' : 'test'
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
     }
 
     // --------------------------------------------------------------------------

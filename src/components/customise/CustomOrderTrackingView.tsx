@@ -298,13 +298,25 @@ export const CustomOrderTrackingView: React.FC<CustomOrderTrackingViewProps> = (
         throw new Error('Could not load payment gateway. Please check your internet connection.');
       }
 
-      const clientKey = getRazorpayKeyId();
-      const amountPaise = Math.round(finalPayableAmount * 100);
+      const { insforge } = await import('../../lib/insforge');
+      const { data: orderData, error: orderErr } = await insforge.functions.invoke('razorpay-checkout', {
+        body: {
+          action: 'create-custom-order',
+          requestId: request.id,
+          requestNumber: request.requestNumber,
+          amount: finalPayableAmount
+        }
+      });
+
+      if (orderErr || !orderData?.success || !orderData?.razorpayOrderId || !orderData?.keyId) {
+        throw new Error(orderData?.error || orderErr?.message || 'Unable to initialize live Razorpay order.');
+      }
 
       const rzpOptions: any = {
-        key: clientKey || 'rzp_test_placeholder',
-        amount: amountPaise,
-        currency: 'INR',
+        key: orderData.keyId,
+        order_id: orderData.razorpayOrderId,
+        amount: orderData.amount,
+        currency: orderData.currency || 'INR',
         name: 'TH3EE Atelier',
         description: `Custom Apparel Order: ${request.requestNumber} (${request.totalQuantity}x ${request.fit} ${request.garmentCategory})`,
         prefill: {
