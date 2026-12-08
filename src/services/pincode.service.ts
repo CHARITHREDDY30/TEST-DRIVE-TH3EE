@@ -39,7 +39,7 @@ export interface PincodeResult {
 
 const TIRUPATI_LAT = 13.6288;
 const TIRUPATI_LNG = 79.4192;
-const CACHE_STORAGE_KEY = 'th3ee_pincode_cache_v2';
+const CACHE_STORAGE_KEY = 'th3ee_pincode_cache_v3';
 
 // In-memory cache
 const pincodeCache = new Map<string, PincodeInfo>();
@@ -77,7 +77,21 @@ function saveToCache(pin: string, info: PincodeInfo): void {
 // District-level centroids used as fallback if Nominatim has no postcode polygon
 const DISTRICT_COORDS: Record<string, [number, number]> = {
   'Tirupati': [13.6288, 79.4192],
+  'Tirupati (Urban)': [13.6288, 79.4192],
+  'Tirupati (Rural)': [13.6120, 79.4150],
+  'Tiruchanoor': [13.6075, 79.4488],
+  'Chandragiri': [13.5843, 79.3167],
+  'Renigunta': [13.6512, 79.5050],
+  'Srikalahasti': [13.7498, 79.7037],
+  'Yerpedu': [13.6797, 79.6054],
+  'Puttur': [13.4419, 79.5531],
+  'Pakala': [13.4539, 79.1190],
+  'Nagari': [13.3204, 79.5858],
+  'Pileru': [13.6552, 78.9477],
+  'Madanapalle': [13.5503, 78.5029],
   'Chittoor': [13.2172, 79.1003],
+  'Kadapa': [14.4673, 78.8242],
+  'Anantapur': [14.6819, 77.6006],
   'Nellore': [14.4426, 79.9865],
   'Kurnool': [15.8281, 78.0373],
   'Vijayawada': [16.5062, 80.6480],
@@ -141,16 +155,21 @@ function haversineDistanceKm(lat1: number, lng1: number, lat2: number, lng2: num
   return R * c;
 }
 
-function findFallbackCoords(district: string, state: string): [number, number] | null {
-  const exactDistrict = DISTRICT_COORDS[district];
-  if (exactDistrict) return exactDistrict;
+function findFallbackCoords(candidates: string[], state: string): [number, number] | null {
+  for (const rawCandidate of candidates) {
+    const district = (rawCandidate || '').trim();
+    if (!district) continue;
 
-  for (const key of Object.keys(DISTRICT_COORDS)) {
-    if (
-      district.toLowerCase().includes(key.toLowerCase()) ||
-      key.toLowerCase().includes(district.toLowerCase())
-    ) {
-      return DISTRICT_COORDS[key];
+    const exactDistrict = DISTRICT_COORDS[district];
+    if (exactDistrict) return exactDistrict;
+
+    for (const key of Object.keys(DISTRICT_COORDS)) {
+      if (
+        district.toLowerCase().includes(key.toLowerCase()) ||
+        key.toLowerCase().includes(district.toLowerCase())
+      ) {
+        return DISTRICT_COORDS[key];
+      }
     }
   }
 
@@ -243,6 +262,56 @@ async function lookupViaNominatim(cleanPin: string): Promise<{
   }
 }
 
+async function geocodeViaPhoton(
+  query: string,
+  options: { requirePostcode?: string; expectedState?: string } = {}
+): Promise<{
+  lat: number;
+  lng: number;
+  postOfficeName: string;
+  district: string;
+  state: string;
+} | null> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`,
+      { headers: { Accept: 'application/json' } },
+      5500
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const features = Array.isArray(data?.features) ? data.features : [];
+    for (const f of features) {
+      const props = f?.properties || {};
+      if (props.countrycode && props.countrycode !== 'IN') continue;
+      if (options.requirePostcode) {
+        const matchesPin = props.postcode === options.requirePostcode || props.name === options.requirePostcode;
+        if (!matchesPin) continue;
+      }
+      if (options.expectedState && props.state) {
+        const s1 = String(props.state).toLowerCase();
+        const s2 = options.expectedState.toLowerCase();
+        if (!s1.includes(s2) && !s2.includes(s1)) continue;
+      }
+      const coords = f?.geometry?.coordinates;
+      if (Array.isArray(coords) && coords.length >= 2) {
+        const lng = Number(coords[0]);
+        const lat = Number(coords[1]);
+        if (!isNaN(lat) && !isNaN(lng)) {
+          return {
+            lat,
+            lng,
+            postOfficeName: props.locality || props.district || (props.name !== options.requirePostcode ? props.name : '') || '',
+            district: props.city || props.county || props.state_district || '',
+            state: props.state || ''
+          };
+        }
+      }
+    }
+  } catch { }
+  return null;
+}
+
 async function lookupViaPostalPincode(cleanPin: string): Promise<{
   lat: number | null;
   lng: number | null;
@@ -267,7 +336,7 @@ async function lookupViaPostalPincode(cleanPin: string): Promise<{
     }
 
     const po = result.PostOffice[0];
-    const district = po.District || po.Division || '';
+    const district = po.Division || po.District || '';
     const state = po.State || '';
     const postOfficeName = po.Name || '';
 
@@ -277,9 +346,25 @@ async function lookupViaPostalPincode(cleanPin: string): Promise<{
       lat = parseFloat(po.Latitude);
       lng = parseFloat(po.Longitude);
     } else {
-      const coords = findFallbackCoords(district, state);
-      if (coords) {
-        [lat, lng] = coords;
+      const localityQuery = [po.Name, po.Block && po.Block !== 'NA' ? po.Block : po.Division, po.State, 'India']
+        .filter(Boolean)
+        .join(', ');
+      const areaQuery = [po.Block && po.Block !== 'NA' ? po.Block : po.Division, po.State, 'India']
+        .filter(Boolean)
+        .join(', ');
+
+      const locHit =
+        (await geocodeViaPhoton(localityQuery, { expectedState: po.State })) ||
+        (areaQuery !== localityQuery ? await geocodeViaPhoton(areaQuery, { expectedState: po.State }) : null);
+
+      if (locHit) {
+        lat = locHit.lat;
+        lng = locHit.lng;
+      } else {
+        const coords = findFallbackCoords([po.Name, po.Block, po.Division, po.District], state);
+        if (coords) {
+          [lat, lng] = coords;
+        }
       }
     }
 
@@ -344,14 +429,18 @@ export const pincodeService = {
       }
     }
 
-    // 2. Fallback: Direct client-side Nominatim + PostalPincode + OSRM/Haversine
-    const nomResult = await lookupViaNominatim(clean);
+    // 2. Fallback: Direct client-side Nominatim / Photon + PostalPincode + OSRM/Haversine
+    const [nomResult, photonResult] = await Promise.all([
+      lookupViaNominatim(clean),
+      geocodeViaPhoton(`${clean} India`, { requirePostcode: clean })
+    ]);
+    const exactHit = nomResult || photonResult;
 
-    let lat: number | null = nomResult?.lat ?? null;
-    let lng: number | null = nomResult?.lng ?? null;
-    let postOfficeName = nomResult?.postOfficeName ?? '';
-    let district = nomResult?.district ?? '';
-    let state = nomResult?.state ?? '';
+    let lat: number | null = exactHit?.lat ?? null;
+    let lng: number | null = exactHit?.lng ?? null;
+    let postOfficeName = exactHit?.postOfficeName ?? '';
+    let district = exactHit?.district ?? '';
+    let state = exactHit?.state ?? '';
 
     if (lat === null || lng === null) {
       const postalResult = await lookupViaPostalPincode(clean);
