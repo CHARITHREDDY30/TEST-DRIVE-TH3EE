@@ -1,0 +1,59 @@
+name: TH3EE Daily Encrypted Database Backup
+
+on:
+  schedule:
+    # Runs daily at 21:00 UTC (02:30 IST)
+    - cron: '0 21 * * *'
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install PostgreSQL 17 client & AWS CLI
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y postgresql-client-17 awscli openssl gzip || (
+            sudo sh -c 'echo "deb http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+            wget -qO- https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /etc/apt/trusted.gpg.d/pgdg.asc >/dev/null
+            sudo apt-get update -y
+            sudo apt-get install -y postgresql-client-17 awscli openssl gzip
+          )
+
+      - name: Dump public & auth schemas (independent recovery format)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          TS=$(date -u +%Y%m%d_%H%M%S)
+          echo "BACKUP_TS=$TS" >> "$GITHUB_ENV"
+          pg_dump "$SUPABASE_DB_URL" \
+            --schema=public \
+            --schema=auth \
+            --clean \
+            --if-exists \
+            --no-owner \
+            --no-privileges \
+            --file="th3ee_${TS}.sql"
+          gzip -9 "th3ee_${TS}.sql"
+
+      - name: Encrypt backup with AES-256-CBC (PBKDF2)
+        env:
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+            -in "th3ee_${BACKUP_TS}.sql.gz" \
+            -out "th3ee_${BACKUP_TS}.sql.gz.enc" \
+            -pass env:BACKUP_ENCRYPTION_KEY
+          rm -f "th3ee_${BACKUP_TS}.sql.gz"
+
+      - name: Upload encrypted backup to Cloudflare R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          aws s3 cp "th3ee_${BACKUP_TS}.sql.gz.enc" \
+            "s3://${R2_BUCKET_NAME}/backups/daily/th3ee_${BACKUP_TS}.sql.gz.enc" \
+            --endpoint-url "${R2_ENDPOINT}"
+          rm -f "th3ee_${BACKUP_TS}.sql.gz.enc"
