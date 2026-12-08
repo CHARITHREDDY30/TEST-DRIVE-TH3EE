@@ -2552,7 +2552,23 @@ function HomePageView({
                   <div className="pt-1.5 flex items-center gap-2.5">
                     <button
                       type="button"
-                      onClick={function() { navigate(slide.target || "/shop"); }}
+                      onClick={function() {
+                        const rawTarget = (slide.target || "").trim();
+                        if (rawTarget.indexOf("/products/") === 0) {
+                          navigate(rawTarget);
+                          return;
+                        }
+                        const needle = ((slide.title || "") + " " + (slide.highlight || "")).toLowerCase();
+                        const matched = productsList.find(function(p) {
+                          const pname = (p.name || "").toLowerCase().trim();
+                          return pname && (needle.indexOf(pname) !== -1 || pname.indexOf((slide.title || "").toLowerCase().trim()) !== -1);
+                        });
+                        if (matched) {
+                          navigate("/products/" + encodeURIComponent(matched.slug || matched.id));
+                        } else {
+                          navigate(rawTarget || "/shop");
+                        }
+                      }}
                       className="bg-[#E51E2B] hover:bg-black text-white font-mono font-bold text-xs uppercase px-5 py-2.5 tracking-wider transition-colors shadow-xs flex items-center gap-1.5"
                     >
                       <span>{slide.cta || "EXPLORE"}</span>
@@ -6771,6 +6787,63 @@ function SecretAtelierAdminView({
                           />
                         </label>
                       </div>
+                    </div>
+                  </div>
+
+                  {/* Linked T-Shirt / Redirect Target */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t text-xs">
+                    <div>
+                      <label className="text-[10px] font-bold text-neutral-700 uppercase block mb-1">
+                        Link to T-Shirt (Explore Now Redirect)
+                      </label>
+                      <select
+                        value={
+                          productsList.find(function(p) {
+                            return slide.target === "/products/" + (p.slug || p.id);
+                          })
+                            ? slide.target
+                            : ""
+                        }
+                        onChange={function(e) {
+                          const val = e.target.value;
+                          if (!val) return;
+                          setHeroSlides(function(prev: HeroSlide[]) {
+                            const c = [].concat(prev as any);
+                            c[idx] = Object.assign({}, c[idx], { target: val });
+                            return c;
+                          });
+                        }}
+                        className="w-full p-2 border border-neutral-300 bg-neutral-50 text-[11px] font-bold"
+                      >
+                        <option value="">-- Select T-Shirt Product --</option>
+                        {productsList.map(function(p) {
+                          const path = "/products/" + (p.slug || p.id);
+                          return (
+                            <option key={p.id} value={path}>
+                              {p.name} ({path})
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-neutral-600 uppercase block mb-1">
+                        Target URL Path
+                      </label>
+                      <input
+                        type="text"
+                        value={slide.target || ""}
+                        onChange={function(e) {
+                          const val = e.target.value;
+                          setHeroSlides(function(prev: HeroSlide[]) {
+                            const c = [].concat(prev as any);
+                            c[idx] = Object.assign({}, c[idx], { target: val });
+                            return c;
+                          });
+                        }}
+                        placeholder="/products/your-tshirt-slug"
+                        className="w-full p-2 border border-neutral-300 bg-neutral-50 text-[11px]"
+                      />
                     </div>
                   </div>
                 </div>
