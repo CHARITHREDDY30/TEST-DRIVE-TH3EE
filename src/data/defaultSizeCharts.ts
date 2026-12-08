@@ -43,7 +43,7 @@ export const DEFAULT_SIZE_CHART_TEMPLATES: Record<string, ProductSizeChart> = {
     productName: 'Signature Oversized Graphic Tee',
     category: 'T-Shirts',
     fitType: 'Oversized',
-    gsm: '290 GSM',
+    gsm: '240 GSM',
     fabric: '100% Combed Terry Cotton',
     description: 'Signature drop-shoulder streetwear proportion with generous chest volume and relaxed drape.',
     preferredFitRecommendation: 'Designed for a modern relaxed streetwear fit. Stay true to size for signature drape.',
@@ -136,7 +136,7 @@ export function getBaselineSizeChartForProduct(product: Partial<Product>): Produ
     productId: product.id || product.slug || 'template-oversized-tshirt',
     productName: product.name || 'TH3EE Oversized Heavyweight Tee',
     fitType: 'Oversized',
-    gsm: product.gsm || '290 GSM',
+    gsm: product.gsm || '240 GSM',
     fabric: product.fabric || '100% Combed Terry Cotton'
   };
 }

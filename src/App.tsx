@@ -62,6 +62,7 @@ import {
 } from './lib/share';
 import { CustomerAuthModal, CustomerAuthPortal, type AuthMode } from './components/auth/CustomerAuthModal';
 import { CustomerAccountView } from './components/auth/CustomerAccountView';
+import { ProductReviewsSection } from './components/reviews/ProductReviewsSection';
 import { BagView } from './components/bag/BagView';
 import { CheckoutView } from './components/checkout/CheckoutView';
 import { PaymentConfirmationReceipt } from './components/checkout/PaymentConfirmationReceipt';
@@ -1968,6 +1969,7 @@ export default function App() {
             addToBag={addToBag}
             onShare={handleShareProduct}
             showNotification={showNotification}
+            currentUser={currentUser}
             isLoading={isCatalogLoading || isDirectProductLoading}
           />
         )}
@@ -3600,6 +3602,7 @@ function ProductDetailPageView({
   addToBag,
   onShare = function() {},
   showNotification,
+  currentUser = null,
   isLoading = false
 }: any) {
   if (!product) {
@@ -3638,6 +3641,7 @@ function ProductDetailPageView({
       addToBag={addToBag}
       onShare={onShare}
       showNotification={showNotification}
+      currentUser={currentUser}
     />
   );
 }
@@ -3650,7 +3654,8 @@ function ProductDetailInner({
   navigate, 
   addToBag,
   onShare = function() {},
-  showNotification
+  showNotification,
+  currentUser = null
 }: any) {
   const [chosenColor, setChosenColor] = useState(initialColor || (product.colors && product.colors[0] && product.colors[0].name) || "Standard");
   const [chosenSize, setChosenSize] = useState("L");
@@ -4123,26 +4128,17 @@ function ProductDetailInner({
         </div>
       </div>
 
-      <section className="pt-8 sm:pt-10 border-t border-neutral-200 space-y-4 sm:space-y-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-          <div>
-            <h3 className="text-lg sm:text-xl font-black uppercase text-neutral-900">VERIFIED CUSTOMER REVIEWS</h3>
-            <p className="text-xs text-neutral-500 mt-0.5">Real feedback verified directly through WhatsApp order references on {storeBrand.domain}.</p>
-          </div>
-          <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-200 px-2.5 sm:px-3 py-1 sm:py-1.5 text-xs font-bold text-amber-800 self-start sm:self-auto">
-            <Star className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500 fill-amber-500" />
-            <span>{product.rating || 5.0} / 5.0 ({product.reviewsCount || 0} VERIFIED)</span>
-          </div>
-        </div>
-
-        <div className="bg-neutral-50 border border-neutral-200 p-6 sm:p-8 text-center space-y-2">
-          <Star className="w-6 h-6 sm:w-8 sm:h-8 text-neutral-300 mx-auto" />
-          <h4 className="text-xs font-bold uppercase text-neutral-700">Genuine Customer Reviews</h4>
-          <p className="text-xs text-neutral-500 max-w-md mx-auto">
-            Reviews are submitted exclusively by verified buyers following parcel delivery.
-          </p>
-        </div>
-      </section>
+      <ProductReviewsSection
+        productRef={product.slug || product.id}
+        productName={product.name}
+        domain={storeBrand.domain}
+        initialRating={product.rating || 5.0}
+        initialReviewsCount={product.reviewsCount || 0}
+        availableSizes={product.availableSizes || ["S", "M", "L", "XL", "XXL"]}
+        currentUserId={currentUser?.id || null}
+        currentUserName={currentUser?.name || null}
+        showNotification={showNotification}
+      />
 
       {relatedProducts.length > 0 && (
         <section className="pt-8 sm:pt-10 border-t border-neutral-200 space-y-4 sm:space-y-6">
@@ -6418,7 +6414,7 @@ function SecretAtelierAdminView({
                   universeId: "tfi",
                   price: 499,
                   originalPrice: 799,
-                  gsm: "290 GSM",
+                  gsm: "240 GSM",
                   fabric: "100% Combed Terry Cotton",
                   fit: "Relaxed Boxy Cut",
                   availableSizes: ["S", "M", "L", "XL", "XXL"],
@@ -6433,7 +6429,7 @@ function SecretAtelierAdminView({
                   reviewsCount: 1,
                   inStock: true,
                   description: "Custom drop created via the hidden Atelier command studio.",
-                  specs: ["290 GSM Heavyweight Loopback Cotton", "Reinforced Collar Ribbing"],
+                  specs: ["240 GSM Heavyweight Loopback Cotton", "Reinforced Collar Ribbing"],
                   care: ["Cold machine wash inside out"],
                   images: ["tshirts/IMg 1.jpeg"]
                 });

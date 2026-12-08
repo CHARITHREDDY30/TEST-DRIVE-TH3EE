@@ -336,12 +336,10 @@ function getExpectedShippingFeeServer(subtotal: number, distanceKm: number | nul
 
   const slabs = [
     { max: 50, fee: 49, name: '0–50 km' },
-    { max: 500, fee: 99, name: '51–500 km' },
-    { max: 1000, fee: 149, name: '501–1,000 km' },
-    { max: 1500, fee: 200, name: '1,001–1,500 km' },
-    { max: 2000, fee: 249, name: '1,501–2,000 km' },
-    { max: 2500, fee: 299, name: '2,001–2,500 km' },
-    { max: 3000, fee: 349, name: '2,501–3,000 km' },
+    { max: 150, fee: 79, name: '51–150 km' },
+    { max: 550, fee: 99, name: '151–550 km' },
+    { max: 800, fee: 149, name: '551–800 km' },
+    { max: 1000, fee: 199, name: '801–1,000 km' },
   ];
 
   for (const slab of slabs) {
@@ -350,8 +348,29 @@ function getExpectedShippingFeeServer(subtotal: number, distanceKm: number | nul
     }
   }
 
-  const extraSlabs = Math.ceil((distanceKm - 3000) / 500);
-  return { fee: 349 + extraSlabs * 49, isFree: false, ruleName: '>3,000 km' };
+  return { fee: 249, isFree: false, ruleName: '1,001+ km' };
+}
+
+function getDeliveryEtaServer(distanceKm: number | null): string {
+  if (distanceKm === null || isNaN(distanceKm) || distanceKm < 0) {
+    return 'Estimated Delivery: 2–5 Business Days';
+  }
+  if (distanceKm <= 60) {
+    const istHourStr = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      hour12: false
+    }).format(new Date());
+    const istHour = parseInt(istHourStr, 10);
+    if (!isNaN(istHour) && istHour < 10) {
+      return 'Same-Day Delivery (Ordered before 10:00 AM IST)';
+    }
+    return 'Next-Day Delivery (Orders placed after 10:00 AM IST)';
+  }
+  if (distanceKm <= 200) return 'Estimated Delivery: 2 – 3 Days';
+  if (distanceKm <= 550) return 'Estimated Delivery: 3 – 4 Days';
+  if (distanceKm <= 1000) return 'Estimated Delivery: 4 – 6 Days';
+  return 'Estimated Delivery: 5 – 7 Days';
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -577,7 +596,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
           ...resolved,
           shippingAmount: feeInfo.fee,
           isFree: feeInfo.isFree,
-          appliedRuleName: feeInfo.ruleName
+          appliedRuleName: feeInfo.ruleName,
+          estimatedDelivery: getDeliveryEtaServer(resolved.distanceKm)
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );

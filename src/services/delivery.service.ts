@@ -12,14 +12,19 @@ const LOCAL_STORAGE_DELIVERY_KEY = 'th3ee_delivery_settings';
  * FREE DELIVERY: Orders with subtotal ≥ ₹1,499 always get free delivery.
  *
  * PRICING SLABS (when subtotal < ₹1,499):
- *   0 – 50 km    →  ₹49
- *   51 – 500 km  →  ₹99
- *   501 – 1,000  →  ₹149
- *   1,001–1,500  →  ₹200
- *   1,501–2,000  →  ₹249
- *   2,001–2,500  →  ₹299
- *   2,501–3,000  →  ₹349
- *   > 3,000 km   →  Next applicable slab (extends at ₹349 + ₹49 per extra 500 km)
+ *   0 – 50 km      →  ₹49
+ *   51 – 150 km    →  ₹79
+ *   151 – 550 km   →  ₹99
+ *   551 – 800 km   →  ₹149
+ *   801 – 1,000 km →  ₹199
+ *   1,001+ km      →  ₹249
+ *
+ * DELIVERY TIME ESTIMATES (IST / Asia/Kolkata):
+ *   0 – 60 km      →  Same-Day Delivery if ordered before 10:00 AM IST (else Next-Day Delivery)
+ *   61 – 200 km    →  2 – 3 Days
+ *   201 – 550 km   →  3 – 4 Days
+ *   551 – 1,000 km →  4 – 6 Days
+ *   1,001+ km      →  5 – 7 Days
  *
  * When no PIN code has been verified yet, the default ₹49 is shown as a
  * placeholder. The final charge is calculated and locked server-side.
@@ -29,63 +34,55 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
   distanceUnit: 'km',
   distancePricingEnabled: true,   // Always ON for TH3EE Tirupati distance slabs
   freeDeliveryThreshold: 1499,    // Orders >= ₹1,499 qualify for FREE delivery
-  maxServiceableDistanceKm: 0,    // 0 = all-India (extended slabs apply > 3,000 km)
+  maxServiceableDistanceKm: 0,    // 0 = all-India
   allowManualOverrides: true,
   pricingRules: [
     {
       id: 'rule-local-0-50',
-      name: 'Local / South India Band (0–50 km)',
+      name: 'Local Zone (0–50 km)',
       minDistanceKm: 0,
       maxDistanceKm: 50,
       fee: 49,
       isEnabled: true
     },
     {
-      id: 'rule-regional-51-500',
-      name: 'South India Regional Band (51–500 km)',
+      id: 'rule-near-51-150',
+      name: 'Near Regional (51–150 km)',
       minDistanceKm: 50.01,
-      maxDistanceKm: 500,
+      maxDistanceKm: 150,
+      fee: 79,
+      isEnabled: true
+    },
+    {
+      id: 'rule-regional-151-550',
+      name: 'Regional Express (151–550 km)',
+      minDistanceKm: 150.01,
+      maxDistanceKm: 550,
       fee: 99,
       isEnabled: true
     },
     {
-      id: 'rule-mid-501-1000',
-      name: 'Mid-Country Band (501–1,000 km)',
-      minDistanceKm: 500.01,
-      maxDistanceKm: 1000,
+      id: 'rule-mid-551-800',
+      name: 'Inter-State Band (551–800 km)',
+      minDistanceKm: 550.01,
+      maxDistanceKm: 800,
       fee: 149,
       isEnabled: true
     },
     {
-      id: 'rule-north-1001-1500',
-      name: 'North India Band (1,001–1,500 km)',
+      id: 'rule-long-801-1000',
+      name: 'Long-Haul Band (801–1,000 km)',
+      minDistanceKm: 800.01,
+      maxDistanceKm: 1000,
+      fee: 199,
+      isEnabled: true
+    },
+    {
+      id: 'rule-national-1001-plus',
+      name: 'All-India Express (1,001+ km)',
       minDistanceKm: 1000.01,
-      maxDistanceKm: 1500,
-      fee: 200,
-      isEnabled: true
-    },
-    {
-      id: 'rule-far-1501-2000',
-      name: 'Far North Band (1,501–2,000 km)',
-      minDistanceKm: 1500.01,
-      maxDistanceKm: 2000,
+      maxDistanceKm: 99999,
       fee: 249,
-      isEnabled: true
-    },
-    {
-      id: 'rule-vfar-2001-2500',
-      name: 'Remote Band (2,001–2,500 km)',
-      minDistanceKm: 2000.01,
-      maxDistanceKm: 2500,
-      fee: 299,
-      isEnabled: true
-    },
-    {
-      id: 'rule-extreme-2501-3000',
-      name: 'Extreme Remote Band (2,501–3,000 km)',
-      minDistanceKm: 2500.01,
-      maxDistanceKm: 3000,
-      fee: 349,
       isEnabled: true
     }
   ],
@@ -143,20 +140,39 @@ function setLocalSettings(settings: DeliverySettings): void {
  * Calculate the delivery fee for distances beyond 3,000 km.
  * Extends the slab structure by adding ₹49 per additional 500 km block.
  */
-function calculateExtendedFee(distanceKm: number): { fee: number; ruleName: string } {
-  const baseDistance = 3000;
-  const baseFee = 349;
-  const slabSize = 500;
-  const slabIncrement = 49;
-
-  const extraDistance = distanceKm - baseDistance;
-  const extraSlabs = Math.ceil(extraDistance / slabSize);
-  const fee = baseFee + extraSlabs * slabIncrement;
-
+function calculateExtendedFee(_distanceKm: number): { fee: number; ruleName: string } {
   return {
-    fee,
-    ruleName: `Extended Remote Band (>${baseDistance} km)`
+    fee: 249,
+    ruleName: 'All-India Express (1,001+ km)'
   };
+}
+
+export function getEstimatedDeliveryText(distanceKm?: number | null): string {
+  if (typeof distanceKm !== 'number' || isNaN(distanceKm) || distanceKm < 0) {
+    return 'Estimated Delivery: 2–5 Business Days';
+  }
+  if (distanceKm <= 60) {
+    const istHourStr = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      hour12: false
+    }).format(new Date());
+    const istHour = parseInt(istHourStr, 10);
+    if (!isNaN(istHour) && istHour < 10) {
+      return 'Same-Day Delivery (Ordered before 10:00 AM IST)';
+    }
+    return 'Next-Day Delivery (Orders placed after 10:00 AM IST)';
+  }
+  if (distanceKm <= 200) {
+    return 'Estimated Delivery: 2 – 3 Days';
+  }
+  if (distanceKm <= 550) {
+    return 'Estimated Delivery: 3 – 4 Days';
+  }
+  if (distanceKm <= 1000) {
+    return 'Estimated Delivery: 4 – 6 Days';
+  }
+  return 'Estimated Delivery: 5 – 7 Days';
 }
 
 export const deliveryService = {
@@ -406,13 +422,11 @@ export function calculateDeliveryFeeForServer(
   }
 
   const slabs = [
-    { max: 50, fee: 49, name: 'Local Band (0–50 km)' },
-    { max: 500, fee: 99, name: 'Regional Band (51–500 km)' },
-    { max: 1000, fee: 149, name: 'Mid-Country Band (501–1,000 km)' },
-    { max: 1500, fee: 200, name: 'North India Band (1,001–1,500 km)' },
-    { max: 2000, fee: 249, name: 'Far North Band (1,501–2,000 km)' },
-    { max: 2500, fee: 299, name: 'Remote Band (2,001–2,500 km)' },
-    { max: 3000, fee: 349, name: 'Extreme Remote Band (2,501–3,000 km)' },
+    { max: 50, fee: 49, name: 'Local Zone (0–50 km)' },
+    { max: 150, fee: 79, name: 'Near Regional (51–150 km)' },
+    { max: 550, fee: 99, name: 'Regional Express (151–550 km)' },
+    { max: 800, fee: 149, name: 'Inter-State Band (551–800 km)' },
+    { max: 1000, fee: 199, name: 'Long-Haul Band (801–1,000 km)' },
   ];
 
   for (const slab of slabs) {
@@ -421,8 +435,5 @@ export function calculateDeliveryFeeForServer(
     }
   }
 
-  // Beyond 3,000 km — extend
-  const extraSlabs = Math.ceil((distanceKm - 3000) / 500);
-  const extFee = 349 + extraSlabs * 49;
-  return { fee: extFee, isFree: false, appliedRuleName: `Extended Remote Band (>3,000 km)` };
+  return { fee: 249, isFree: false, appliedRuleName: 'All-India Express (1,001+ km)' };
 }

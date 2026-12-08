@@ -13,7 +13,7 @@ import { useCartCoupons } from '../../hooks/useCartCoupons';
 import { getGuestCartToken } from '../../services/cart.service';
 import { analyticsService } from '../../services/analytics.service';
 import { pincodeService, type PincodeInfo } from '../../services/pincode.service';
-import { deliveryService, DEFAULT_DELIVERY_SETTINGS } from '../../services/delivery.service';
+import { deliveryService, DEFAULT_DELIVERY_SETTINGS, getEstimatedDeliveryText } from '../../services/delivery.service';
 
 // ─── Free delivery threshold (must match delivery.service.ts) ────────────────
 const FREE_DELIVERY_THRESHOLD = 1499;
@@ -582,7 +582,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   discountAmount: couponDiscount,
                   shippingAmount: shippingForTotal,
                   shippingAddress: deliveryInfo,
-                  deliveryEstimate: 'Estimated Dispatch: 24–48 Hours via BlueDart Air Express'
+                  deliveryEstimate: getEstimatedDeliveryText(pincodeInfo?.distanceKm)
                 };
 
                 clearAllCoupons();
@@ -1006,9 +1006,14 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                             {pincodeInfo.state}
                           </p>
                           {pincodeInfo.distanceKm !== null && (
-                            <p className="text-[10px] text-neutral-500">
-                              ~{pincodeInfo.distanceKm.toLocaleString('en-IN')} km from Tirupati (est.)
-                            </p>
+                            <>
+                              <p className="text-[10px] text-neutral-500">
+                                ~{pincodeInfo.distanceKm.toLocaleString('en-IN')} km from Tirupati (est.)
+                              </p>
+                              <p className="text-[10px] text-emerald-700 font-bold mt-0.5">
+                                {getEstimatedDeliveryText(pincodeInfo.distanceKm)}
+                              </p>
+                            </>
                           )}
                         </motion.div>
                       )}

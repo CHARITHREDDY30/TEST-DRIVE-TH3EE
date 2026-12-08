@@ -323,7 +323,7 @@ export const AdminSizeChartManager: React.FC<AdminSizeChartManagerProps> = ({
                   <input
                     type="text"
                     value={currentChart.gsm || ''}
-                    placeholder="e.g. 290 GSM"
+                    placeholder="e.g. 240 GSM"
                     onChange={e => {
                       setCurrentChart({ ...currentChart, gsm: e.target.value });
                       setHasUnsavedChanges(true);

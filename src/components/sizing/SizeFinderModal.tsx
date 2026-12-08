@@ -404,7 +404,7 @@ export const SizeFinderModal: React.FC<SizeFinderModalProps> = ({
                     </span>
                     <span className="text-neutral-300">•</span>
                     <span className="text-xs font-mono text-neutral-500">
-                      {productChart.gsm || '290 GSM'} {productChart.fabric || 'Cotton'}
+                      {productChart.gsm || '240 GSM'} {productChart.fabric || 'Cotton'}
                     </span>
                   </div>
                   <p className="text-xs text-neutral-600 font-sans mt-0.5">
