@@ -1,28 +1,45 @@
-import { createClient } from '@insforge/sdk';
-
-const insforgeUrl = typeof import.meta !== 'undefined' && import.meta.env?.VITE_INSFORGE_URL
-  ? import.meta.env.VITE_INSFORGE_URL
-  : 'https://28fmr484.ap-southeast.insforge.app';
-
-const insforgeAnonKey = typeof import.meta !== 'undefined' && import.meta.env?.VITE_INSFORGE_ANON_KEY
-  ? import.meta.env.VITE_INSFORGE_ANON_KEY
-  : 'anon_13406ee2ccf9332fea03da867d5c5432b938dec5a6e017b21235fe0340a78575';
+import { supabase, isSupabaseConfigured } from './supabase';
 
 export function isInsForgeConfigured(): boolean {
-  return Boolean(
-    insforgeUrl &&
-    insforgeAnonKey &&
-    insforgeUrl.trim() !== '' &&
-    insforgeAnonKey.trim() !== '' &&
-    !insforgeUrl.includes('your-project')
-  );
+  return isSupabaseConfigured();
 }
 
-// Client-side InsForge instance initialized with public anonymous key ONLY.
-// Full-access or service-role keys must NEVER be exposed here.
-export const insforge = createClient({
-  baseUrl: insforgeUrl || 'https://placeholder.insforge.app',
-  anonKey: insforgeAnonKey || 'placeholder-anon-key'
-});
+/**
+ * Compatibility adapter mapping legacy `insforge.*` service calls directly
+ * to the Supabase client (`supabase.from`, `supabase.rpc`, `supabase.functions`, `supabase.auth`).
+ */
+export const insforge = {
+  database: supabase,
+  functions: supabase.functions,
+  auth: {
+    getCurrentUser: async () => {
+      const { data, error } = await supabase.auth.getUser();
+      return { data: { user: data?.user ?? null }, error };
+    },
+    getCurrentSession: async () => {
+      const { data, error } = await supabase.auth.getSession();
+      return { data: { session: data?.session ?? null }, error };
+    },
+    onAuthStateChange: (cb: (event: string, session: any) => void) => {
+      const { data } = supabase.auth.onAuthStateChange((event, session) => cb(event, session));
+      return () => data.subscription.unsubscribe();
+    },
+    signOut: () => supabase.auth.signOut(),
+    signInWithPassword: (creds: { email: string; password: string }) =>
+      supabase.auth.signInWithPassword(creds),
+    getProfile: async (_userId?: string) => {
+      const { data, error } = await supabase.auth.getUser();
+      const meta = data?.user?.user_metadata || {};
+      return {
+        data: { profile: meta, addresses: Array.isArray(meta.addresses) ? meta.addresses : [] },
+        error
+      };
+    },
+    setProfile: async (profileData: Record<string, unknown>) => {
+      const { data, error } = await supabase.auth.updateUser({ data: profileData });
+      return { data: { user: data?.user ?? null }, error };
+    }
+  }
+};
 
 export default insforge;

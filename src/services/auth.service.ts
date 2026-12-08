@@ -1,4 +1,4 @@
-import { insforge, isInsForgeConfigured } from '../lib/insforge';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import type { AuthUser, AuthResponse, SavedAddress } from '../types/auth';
 import { validateEmail, evaluatePasswordStrength } from '../lib/auth-validators';
 
@@ -6,25 +6,32 @@ export type { AuthUser, SavedAddress };
 
 export const authService = {
   isConfigured(): boolean {
-    return isInsForgeConfigured();
+    return isSupabaseConfigured();
   },
 
   /**
    * Subscribe to authentication state changes across the application.
    */
   onAuthStateChange(callback: (event: string, user: AuthUser | null) => void): () => void {
-    if (!isInsForgeConfigured()) {
+    if (!isSupabaseConfigured()) {
       return () => {};
     }
     try {
-      return insforge.auth.onAuthStateChange(async (event: any) => {
+      const { data } = supabase.auth.onAuthStateChange(async (event, session) => {
         try {
+          if (!session?.user) {
+            callback(event, null);
+            return;
+          }
           const user = await this.getCurrentUser();
           callback(event, user);
         } catch {
           callback(event, null);
         }
       });
+      return () => {
+        data?.subscription?.unsubscribe();
+      };
     } catch (err) {
       console.warn('onAuthStateChange subscription warning:', err);
       return () => {};
@@ -32,30 +39,36 @@ export const authService = {
   },
 
   /**
-   * Helper to normalize an InsForge user into our domain AuthUser type.
+   * Helper to normalize a Supabase user into our domain AuthUser type.
    */
   mapUser(rawUser: any): AuthUser {
     if (!rawUser) {
       return { id: '' };
     }
-    const profile = rawUser.profile || {};
-    const avatar = profile.avatar_url || (rawUser as any).avatar_url || null;
+    const meta = rawUser.user_metadata || rawUser.profile || {};
+    const avatar = meta.avatar_url || rawUser.avatar_url || null;
+    const isVerified = Boolean(
+      rawUser.email_confirmed_at ||
+        rawUser.confirmed_at ||
+        rawUser.emailVerified ||
+        rawUser.email_verified
+    );
     return {
       id: rawUser.id,
       email: rawUser.email,
-      name: profile.name || rawUser.name || (rawUser.email ? rawUser.email.split('@')[0] : 'Customer'),
-      phone: profile.phone || '',
-      role: rawUser.role || 'customer',
-      emailVerified: Boolean(rawUser.emailVerified ?? rawUser.email_verified),
-      createdAt: rawUser.createdAt || rawUser.created_at,
+      name: meta.name || meta.full_name || rawUser.name || (rawUser.email ? rawUser.email.split('@')[0] : 'Customer'),
+      phone: meta.phone || rawUser.phone || '',
+      role: rawUser.app_metadata?.role || rawUser.role || 'customer',
+      emailVerified: isVerified,
+      createdAt: rawUser.created_at || rawUser.createdAt,
       avatar_url: avatar,
       profile: {
-        name: profile.name,
-        phone: profile.phone,
+        name: meta.name || meta.full_name,
+        phone: meta.phone,
         avatar_url: avatar,
-        addresses: Array.isArray(profile.addresses) ? profile.addresses : []
+        addresses: Array.isArray(meta.addresses) ? meta.addresses : []
       },
-      metadata: rawUser.metadata || null
+      metadata: rawUser.user_metadata || rawUser.metadata || null
     };
   },
 
@@ -63,34 +76,31 @@ export const authService = {
    * Retrieve the current authenticated customer or admin session.
    */
   async getCurrentUser(): Promise<AuthUser | null> {
-    if (!isInsForgeConfigured()) return null;
+    if (!isSupabaseConfigured()) return null;
     try {
-      const response = await insforge.auth.getCurrentUser();
-      if (!response || response.error) return null;
-      const rawUser = (response as any)?.data?.user || (response as any)?.user;
-      if (rawUser && rawUser.id) {
-        const mapped = this.mapUser(rawUser);
-        try {
-          const { data: customerRow } = await insforge.database
-            .from('customers')
-            .select('avatar_url, full_name, phone')
-            .eq('auth_user_id', rawUser.id)
-            .maybeSingle();
+      const { data, error } = await supabase.auth.getUser();
+      if (error || !data?.user?.id) return null;
 
-          if (customerRow) {
-            if (customerRow.avatar_url) {
-              mapped.avatar_url = customerRow.avatar_url;
-              if (mapped.profile) mapped.profile.avatar_url = customerRow.avatar_url;
-            }
-            if (customerRow.full_name && !mapped.name) mapped.name = customerRow.full_name;
-            if (customerRow.phone && !mapped.phone) mapped.phone = customerRow.phone;
+      const mapped = this.mapUser(data.user);
+      try {
+        const { data: customerRow } = await supabase
+          .from('customers')
+          .select('avatar_url, full_name, phone')
+          .eq('auth_user_id', data.user.id)
+          .maybeSingle();
+
+        if (customerRow) {
+          if (customerRow.avatar_url) {
+            mapped.avatar_url = customerRow.avatar_url;
+            if (mapped.profile) mapped.profile.avatar_url = customerRow.avatar_url;
           }
-        } catch {
-          // ignore database query failure, fallback to mapped
+          if (customerRow.full_name && !mapped.name) mapped.name = customerRow.full_name;
+          if (customerRow.phone && !mapped.phone) mapped.phone = customerRow.phone;
         }
-        return mapped;
+      } catch {
+        // ignore database query failure, fallback to mapped
       }
-      return null;
+      return mapped;
     } catch {
       return null;
     }
@@ -105,10 +115,10 @@ export const authService = {
     name: string;
     phone?: string;
   }): Promise<AuthResponse> {
-    if (!isInsForgeConfigured()) {
+    if (!isSupabaseConfigured()) {
       return {
         user: null,
-        error: new Error('InsForge backend is not configured. Please check your environment settings.')
+        error: new Error('Supabase backend is not configured. Please check your environment settings.')
       };
     }
 
@@ -139,16 +149,27 @@ export const authService = {
     }
 
     try {
-      const { data, error } = await insforge.auth.signUp({
+      const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/account` : undefined;
+      const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password: params.password,
-        name: cleanName
+        options: {
+          emailRedirectTo: redirectTo,
+          data: {
+            name: cleanName,
+            full_name: cleanName,
+            phone: cleanPhone || undefined
+          }
+        }
       });
 
       if (error) {
-        // Safe error message transformation to prevent leakage
         const msg = error.message || '';
-        if (msg.toLowerCase().includes('already registered') || msg.toLowerCase().includes('duplicate') || msg.toLowerCase().includes('already exists')) {
+        if (
+          msg.toLowerCase().includes('already registered') ||
+          msg.toLowerCase().includes('duplicate') ||
+          msg.toLowerCase().includes('already exists')
+        ) {
           return {
             user: null,
             error: new Error('An account with this email already exists. Please sign in instead.')
@@ -160,57 +181,36 @@ export const authService = {
         };
       }
 
-      const rawUser = (data as any)?.user || (data as any)?.data?.user;
-      const requiresVerification = Boolean(
-        (data as any)?.requireEmailVerification ||
-        !(data as any)?.accessToken ||
-        (rawUser && !rawUser.emailVerified && !rawUser.email_verified)
-      );
+      const rawUser = data?.user;
+      const requiresVerification = Boolean(!data?.session && rawUser && !rawUser.email_confirmed_at);
 
-      let user: AuthUser;
-      if (rawUser && rawUser.id) {
-        user = this.mapUser(rawUser);
-      } else {
-        user = {
-          id: (data as any)?.id || (data as any)?.userId || '',
-          email: cleanEmail,
-          name: cleanName,
-          phone: cleanPhone,
-          role: 'customer',
-          emailVerified: false,
-          profile: {
+      const user: AuthUser = rawUser?.id
+        ? this.mapUser(rawUser)
+        : {
+            id: '',
+            email: cleanEmail,
             name: cleanName,
             phone: cleanPhone,
-            addresses: []
-          }
-        };
-      }
+            role: 'customer',
+            emailVerified: false,
+            profile: { name: cleanName, phone: cleanPhone, addresses: [] }
+          };
 
-      // Persist additional metadata (e.g. phone) in profile if session is immediately available
-      if (user.id && (data as any)?.accessToken) {
-        if (cleanPhone) {
-          try {
-            await insforge.auth.setProfile({
-              name: cleanName,
-              phone: cleanPhone
-            });
-            user.phone = cleanPhone;
-            if (user.profile) user.profile.phone = cleanPhone;
-          } catch (profErr) {
-            console.warn('Profile phone sync note:', profErr);
-          }
-        }
-
-        // Sync customer record in public.customers if permitted
+      if (user.id && data?.session) {
         try {
-          await insforge.database.from('customers').upsert([{
-            id: user.id,
-            auth_user_id: user.id,
-            full_name: cleanName,
-            email: cleanEmail,
-            phone: cleanPhone,
-            updated_at: new Date().toISOString()
-          }], { onConflict: 'auth_user_id' });
+          await supabase.from('customers').upsert(
+            [
+              {
+                id: user.id,
+                auth_user_id: user.id,
+                full_name: cleanName,
+                email: cleanEmail,
+                phone: cleanPhone || null,
+                updated_at: new Date().toISOString()
+              }
+            ],
+            { onConflict: 'auth_user_id' }
+          );
         } catch (custErr) {
           console.warn('Customer table sync note:', custErr);
         }
@@ -220,7 +220,7 @@ export const authService = {
         user,
         requiresVerification,
         message: requiresVerification
-          ? "We've sent a verification code to your email address."
+          ? "We've sent a verification link/code to your email address."
           : 'Welcome to TH3EE! Your account has been created.',
         error: null
       };
@@ -236,10 +236,10 @@ export const authService = {
    * Secure Sign In for both Customer and Admin.
    */
   async signIn(email: string, password: string): Promise<AuthResponse> {
-    if (!isInsForgeConfigured()) {
+    if (!isSupabaseConfigured()) {
       return {
         user: null,
-        error: new Error('InsForge backend is not configured. Please set VITE_INSFORGE_URL and VITE_INSFORGE_ANON_KEY in your environment.')
+        error: new Error('Supabase backend is not configured. Please set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.')
       };
     }
 
@@ -259,30 +259,18 @@ export const authService = {
     }
 
     try {
-      const response = await insforge.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
         password
       });
 
-      if (response && (response as any).error) {
-        const rawErr = (response as any).error;
-        const msg = (rawErr?.message || '').toLowerCase();
-        const nextActions = ((rawErr as any)?.nextActions || '').toLowerCase();
-        const errCode = (rawErr as any)?.error || '';
-        const statusCode = (rawErr as any)?.statusCode;
+      if (error) {
+        const msg = (error.message || '').toLowerCase();
+        const status = (error as any).status || 400;
 
-        // Check specifically for unverified account requirement
-        const isUnverified =
-          statusCode === 403 &&
-          (msg.includes('verification') ||
-            msg.includes('verify') ||
-            nextActions.includes('verify') ||
-            errCode === 'AUTH_NEED_VERIFICATION' ||
-            errCode === 'FORBIDDEN');
-
-        if (isUnverified) {
+        if (msg.includes('email not confirmed') || msg.includes('verify')) {
           const unverifiedErr = new Error(
-            'Your email address has not been verified yet. Please enter the verification code sent to your email.'
+            'Your email address has not been verified yet. Please verify your email or enter the verification code.'
           );
           (unverifiedErr as any).isUnverified = true;
           return {
@@ -294,14 +282,14 @@ export const authService = {
           };
         }
 
-        if (statusCode >= 500 || msg.includes('network') || msg.includes('fetch')) {
+        if (status >= 500 || msg.includes('network') || msg.includes('fetch')) {
           return {
             user: null,
             error: new Error('Unable to connect to authentication server. Please check your connection and try again.')
           };
         }
 
-        if (statusCode === 429) {
+        if (status === 429) {
           return {
             user: null,
             error: new Error('Too many sign-in attempts. Please wait a few moments and try again.')
@@ -314,16 +302,14 @@ export const authService = {
         };
       }
 
-      const rawUser = (response as any)?.data?.user || (response as any)?.user;
-      if (!rawUser || !rawUser.id) {
+      if (!data?.user?.id) {
         return {
           user: null,
           error: new Error('Invalid email or password. Please try again.')
         };
       }
 
-      const user = this.mapUser(rawUser);
-      return { user, error: null };
+      return { user: this.mapUser(data.user), error: null };
     } catch (err: any) {
       return {
         user: null,
@@ -333,93 +319,82 @@ export const authService = {
   },
 
   /**
-   * OAuth Social Sign In (e.g. Google)
+   * OAuth Social Sign In (Google)
    */
-  async signInWithOAuth(provider: 'google' = 'google'): Promise<{ url?: string; error?: Error | null }> {
-    if (!isInsForgeConfigured()) {
-      return { error: new Error('InsForge backend is not configured.') };
+  async signInWithOAuth(provider: 'google' | 'github' | 'facebook' = 'google'): Promise<{ url?: string; error?: Error | null }> {
+    if (!isSupabaseConfigured()) {
+      return { error: new Error('Supabase backend is not configured.') };
     }
     try {
       const redirectUrl = typeof window !== 'undefined' ? `${window.location.origin}/account` : undefined;
-      const res = await insforge.auth.signInWithOAuth(provider, {
-        redirectTo: redirectUrl
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: {
+          redirectTo: redirectUrl
+        }
       });
-      if (res?.error) {
-        return { error: new Error(res.error.message || 'OAuth sign in failed') };
+      if (error) {
+        return { error: new Error(error.message || 'OAuth sign in failed') };
       }
-      return { url: res?.data?.url, error: null };
+      return { url: data?.url, error: null };
     } catch (err: any) {
-      return { error: new Error(err?.message || 'Failed to initiate Google sign-in') };
+      return { error: new Error(err?.message || 'Failed to initiate social sign-in') };
     }
   },
 
   /**
-   * Verify email address using the 6-digit OTP code sent by InsForge.
+   * Verify email address using OTP code sent by Supabase Auth.
    */
   async verifyEmail(email: string, otp: string): Promise<AuthResponse> {
-    if (!isInsForgeConfigured()) {
-      return {
-        user: null,
-        error: new Error('InsForge backend is not configured.')
-      };
+    if (!isSupabaseConfigured()) {
+      return { user: null, error: new Error('Supabase backend is not configured.') };
     }
 
     const cleanEmail = (email || '').trim().toLowerCase();
     const cleanOtp = (otp || '').trim();
 
     if (!cleanEmail || !validateEmail(cleanEmail)) {
-      return {
-        user: null,
-        error: new Error('Please provide a valid email address.')
-      };
+      return { user: null, error: new Error('Please provide a valid email address.') };
     }
 
     if (!cleanOtp) {
-      return {
-        user: null,
-        error: new Error('Please enter the 6-digit verification code.')
-      };
+      return { user: null, error: new Error('Please enter the 6-digit verification code.') };
     }
 
     try {
-      const response = await insforge.auth.verifyEmail({
+      const { data, error } = await supabase.auth.verifyOtp({
         email: cleanEmail,
-        otp: cleanOtp
+        token: cleanOtp,
+        type: 'signup'
       });
 
-      if (response && (response as any).error) {
-        const rawErr = (response as any).error;
-        const msg = rawErr?.message || '';
+      if (error) {
+        const msg = (error.message || '').toLowerCase();
         let userMessage = 'Invalid or expired verification code. Please check your code or request a new one.';
-        if (msg.toLowerCase().includes('expired')) {
+        if (msg.includes('expired')) {
           userMessage = 'This verification code has expired. Please request a new code.';
-        } else if (msg.toLowerCase().includes('already')) {
+        } else if (msg.includes('already')) {
           userMessage = 'This email is already verified. You can now sign in.';
         }
-        return {
-          user: null,
-          error: new Error(userMessage)
-        };
+        return { user: null, error: new Error(userMessage) };
       }
 
-      const rawUser = (response as any)?.data?.user || (response as any)?.user;
-      let user: AuthUser | null = null;
-      if (rawUser && rawUser.id) {
-        user = this.mapUser(rawUser);
-      } else {
-        user = await this.getCurrentUser();
-      }
-
-      if (user && user.id) {
+      const user = data?.user?.id ? this.mapUser(data.user) : await this.getCurrentUser();
+      if (user?.id) {
         try {
-          await insforge.database.from('customers').upsert([{
-            id: user.id,
-            auth_user_id: user.id,
-            full_name: user.name || 'Customer',
-            email: user.email || cleanEmail,
-            phone: user.phone || null,
-            updated_at: new Date().toISOString()
-          }], { onConflict: 'auth_user_id' });
+          await supabase.from('customers').upsert(
+            [
+              {
+                id: user.id,
+                auth_user_id: user.id,
+                full_name: user.name || 'Customer',
+                email: user.email || cleanEmail,
+                phone: user.phone || null,
+                updated_at: new Date().toISOString()
+              }
+            ],
+            { onConflict: 'auth_user_id' }
+          );
         } catch (cSyncErr) {
           console.warn('Customer record sync on verify note:', cSyncErr);
         }
@@ -440,12 +415,12 @@ export const authService = {
   },
 
   /**
-   * Secure Sign Out. Terminates session on provider and revokes credentials.
+   * Secure Sign Out.
    */
   async signOut(): Promise<void> {
-    if (isInsForgeConfigured()) {
+    if (isSupabaseConfigured()) {
       try {
-        await insforge.auth.signOut();
+        await supabase.auth.signOut();
       } catch (err) {
         console.warn('Sign out warning:', err);
       }
@@ -456,35 +431,27 @@ export const authService = {
    * Password Reset Request: Safe flow that avoids account enumeration.
    */
   async sendPasswordResetEmail(email: string): Promise<{ success: boolean; message: string; error: Error | null }> {
-    if (!isInsForgeConfigured()) {
-      return {
-        success: false,
-        message: '',
-        error: new Error('Backend not configured.')
-      };
+    if (!isSupabaseConfigured()) {
+      return { success: false, message: '', error: new Error('Backend not configured.') };
     }
 
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !validateEmail(cleanEmail)) {
-      return {
-        success: false,
-        message: '',
-        error: new Error('Please enter a valid email address.')
-      };
+      return { success: false, message: '', error: new Error('Please enter a valid email address.') };
     }
 
     try {
-      const response = await insforge.auth.sendResetPasswordEmail({ email: cleanEmail });
-      if (response && response.error) {
-        console.warn('Password reset request error:', response.error);
+      const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/reset-password` : undefined;
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+      if (error) {
+        console.warn('Password reset request error:', error.message);
       }
-      // Security standard: Always return positive generic message to prevent account enumeration
       return {
         success: true,
         message: 'If an account exists for this email address, password reset instructions have been sent.',
         error: null
       };
-    } catch (err) {
+    } catch {
       return {
         success: true,
         message: 'If an account exists for this email address, password reset instructions have been sent.',
@@ -494,10 +461,10 @@ export const authService = {
   },
 
   /**
-   * Complete password reset using OTP/code received via email.
+   * Complete password reset (supports active recovery session from link OR OTP token if provided).
    */
-  async resetPassword(newPassword: string, otp: string): Promise<{ success: boolean; error: Error | null }> {
-    if (!isInsForgeConfigured()) {
+  async resetPassword(newPassword: string, otp?: string): Promise<{ success: boolean; error: Error | null }> {
+    if (!isSupabaseConfigured()) {
       return { success: false, error: new Error('Backend not configured.') };
     }
 
@@ -509,20 +476,26 @@ export const authService = {
       };
     }
 
-    if (!otp || !otp.trim()) {
-      return { success: false, error: new Error('Verification code is required.') };
-    }
-
     try {
-      const response = await insforge.auth.resetPassword({
-        newPassword,
-        otp: otp.trim()
-      });
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData?.session && otp && otp.trim()) {
+        const { error: otpErr } = await supabase.auth.verifyOtp({
+          token_hash: otp.trim(),
+          type: 'recovery'
+        });
+        if (otpErr) {
+          return {
+            success: false,
+            error: new Error(otpErr.message || 'Invalid or expired recovery code.')
+          };
+        }
+      }
 
-      if (response && response.error) {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
         return {
           success: false,
-          error: new Error(response.error.message || 'Failed to reset password. The code may be expired or invalid.')
+          error: new Error(error.message || 'Failed to reset password.')
         };
       }
 
@@ -539,26 +512,22 @@ export const authService = {
    * Resend account verification email.
    */
   async resendVerificationEmail(email: string): Promise<{ success: boolean; message: string; error: Error | null }> {
-    if (!isInsForgeConfigured()) {
+    if (!isSupabaseConfigured()) {
       return { success: false, message: '', error: new Error('Backend not configured.') };
     }
 
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !validateEmail(cleanEmail)) {
-      return {
-        success: false,
-        message: '',
-        error: new Error('Please provide a valid email address.')
-      };
+      return { success: false, message: '', error: new Error('Please provide a valid email address.') };
     }
 
     try {
-      const response = await insforge.auth.resendVerificationEmail({ email: cleanEmail });
-      if (response && response.error) {
+      const { error } = await supabase.auth.resend({ type: 'signup', email: cleanEmail });
+      if (error) {
         return {
           success: false,
           message: '',
-          error: new Error(response.error.message || 'Unable to resend verification email.')
+          error: new Error(error.message || 'Unable to resend verification email.')
         };
       }
       return {
@@ -576,21 +545,15 @@ export const authService = {
   },
 
   /**
-   * CRITICAL SECURITY CHECK:
-   * Verifies whether the authenticated user has explicit administrator privileges.
-   * NEVER trusts client role properties or browser state.
-   * Strictly queries the public.admin_users table where RLS ensures only genuine admins succeed.
+   * Verifies whether the authenticated user has explicit administrator privileges in public.admin_users.
    */
   async verifyAdminStatus(user: AuthUser | null): Promise<boolean> {
-    if (!user || !user.id || !isInsForgeConfigured()) {
+    if (!user || !user.id || !isSupabaseConfigured()) {
       return false;
     }
 
     try {
-      // Query admin_users table directly.
-      // RLS policy "admin_users_read_self" restricts query to (user_id = auth.uid()).
-      // Normal customers or unauthenticated users receive 0 rows.
-      const { data, error } = await insforge.database
+      const { data, error } = await supabase
         .from('admin_users')
         .select('role, is_active')
         .eq('user_id', user.id)
@@ -609,7 +572,7 @@ export const authService = {
   },
 
   /**
-   * Update customer profile in InsForge auth and customers table.
+   * Update customer profile in Supabase Auth metadata and public.customers table.
    */
   async updateProfile(updates: {
     name?: string;
@@ -617,7 +580,7 @@ export const authService = {
     avatar_url?: string | null;
     addresses?: SavedAddress[];
   }): Promise<{ user: AuthUser | null; error: Error | null }> {
-    if (!isInsForgeConfigured()) {
+    if (!isSupabaseConfigured()) {
       return { user: null, error: new Error('Backend not configured.') };
     }
 
@@ -636,32 +599,34 @@ export const authService = {
         ...(updates.addresses !== undefined ? { addresses: updates.addresses } : {})
       };
 
-      const { data, error } = await insforge.auth.setProfile(newProfile);
+      const { error } = await supabase.auth.updateUser({ data: newProfile });
       if (error) {
         return { user: null, error: new Error(error.message || 'Failed to update profile.') };
       }
 
-      // Also sync to customers table if accessible
       try {
-        await insforge.database.from('customers').upsert([{
-          id: currentUser.id,
-          auth_user_id: currentUser.id,
-          full_name: (newProfile.name as string) || currentUser.name || 'Customer',
-          phone: (newProfile.phone as string) || currentUser.phone || null,
-          avatar_url: (newProfile.avatar_url as string) || null,
-          email: currentUser.email || null,
-          updated_at: new Date().toISOString()
-        }], { onConflict: 'auth_user_id' });
+        await supabase.from('customers').upsert(
+          [
+            {
+              id: currentUser.id,
+              auth_user_id: currentUser.id,
+              full_name: (newProfile.name as string) || currentUser.name || 'Customer',
+              phone: (newProfile.phone as string) || currentUser.phone || null,
+              avatar_url: (newProfile.avatar_url as string) || null,
+              email: currentUser.email || null,
+              updated_at: new Date().toISOString()
+            }
+          ],
+          { onConflict: 'auth_user_id' }
+        );
       } catch (cErr) {
         console.warn('Customers table sync note:', cErr);
       }
 
       const refreshed = await this.getCurrentUser();
-      if (refreshed) {
-        if (newProfile.avatar_url !== undefined) {
-          refreshed.avatar_url = (newProfile.avatar_url as string) || undefined;
-          if (refreshed.profile) refreshed.profile.avatar_url = (newProfile.avatar_url as string) || undefined;
-        }
+      if (refreshed && newProfile.avatar_url !== undefined) {
+        refreshed.avatar_url = (newProfile.avatar_url as string) || undefined;
+        if (refreshed.profile) refreshed.profile.avatar_url = (newProfile.avatar_url as string) || undefined;
       }
       return { user: refreshed, error: null };
     } catch (err: any) {

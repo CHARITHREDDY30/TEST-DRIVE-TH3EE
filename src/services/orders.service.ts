@@ -233,6 +233,9 @@ export const ordersService = {
     shippingAmount?: number;
     totalAmount: number;
     couponCode?: string;
+    appliedCoupons?: any[];
+    attributionSource?: string;
+    guestToken?: string;
     orderNumber?: string;
     paymentStatus?: string;
     orderStatus?: string;

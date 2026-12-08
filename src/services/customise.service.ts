@@ -667,40 +667,10 @@ export const customiseService = {
       throw new Error('File exceeds the maximum limit of 25MB.');
     }
 
-    const ext = file.name.split('.').pop()?.toLowerCase() || 'png';
     const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const objectKey = `${Date.now()}-${cleanName}`;
 
-    // 1. Try InsForge Storage SDK
-    if (isInsForgeConfigured() && (insforge as any).storage) {
-      try {
-        const storageBucket = (insforge.storage as any).from ? (insforge.storage as any).from('custom-artwork') : null;
-        if (storageBucket && typeof storageBucket.upload === 'function') {
-          const { data: uploadRes, error: uploadErr } = await storageBucket.upload(objectKey, file);
-          if (!uploadErr && uploadRes) {
-            let publicUrl = '';
-            if (typeof storageBucket.getPublicUrl === 'function') {
-              const { data: pUrl } = storageBucket.getPublicUrl(objectKey);
-              publicUrl = pUrl?.publicUrl || (uploadRes as any).url || '';
-            } else {
-              publicUrl = (uploadRes as any).url || `https://28fmr484.ap-southeast.insforge.app/api/storage/buckets/custom-artwork/objects/${objectKey}`;
-            }
-
-            return {
-              url: publicUrl,
-              key: objectKey,
-              name: file.name,
-              size: file.size,
-              type: file.type
-            };
-          }
-        }
-      } catch (storageErr) {
-        console.warn('InsForge storage upload note, attempting edge upload:', storageErr);
-      }
-    }
-
-    // 2. Direct R2 upload via edge function or Base64 data URL preview fallback
+    // Upload to Cloudflare R2 via Supabase Edge Function (with Base64 fallback for preview)
     try {
       const base64Data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
