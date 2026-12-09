@@ -16,7 +16,8 @@
  *   Longitude: 79.4192° E
  */
 
-import { insforge, isInsForgeConfigured } from '../lib/insforge';
+import { isInsForgeConfigured } from '../lib/insforge';
+import { supabaseUrl, supabaseAnonKey } from '../lib/supabase';
 
 export interface PincodeInfo {
   pincode: string;
@@ -393,18 +394,29 @@ export const pincodeService = {
       return { success: true, data: pincodeCache.get(clean)! };
     }
 
-    // 1. Primary: Server-authoritative edge function lookup (avoids browser CORS/CSP issues)
+    // 1. Primary: Server-authoritative edge function lookup (avoids browser CORS/CSP and auth lock issues)
     if (isInsForgeConfigured()) {
       try {
-        const { data, error } = await insforge.functions.invoke('razorpay-checkout', {
-          body: {
-            action: 'calculate-delivery',
-            pincode: clean,
-            subtotal: 0
-          }
-        });
+        const res = await fetchWithTimeout(
+          `${supabaseUrl}/functions/v1/razorpay-checkout`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: supabaseAnonKey,
+              Authorization: `Bearer ${supabaseAnonKey}`
+            },
+            body: JSON.stringify({
+              action: 'calculate-delivery',
+              pincode: clean,
+              subtotal: 0
+            })
+          },
+          10000
+        );
+        const data = await res.json().catch(() => null);
 
-        if (!error && data && data.success && typeof data.distanceKm === 'number') {
+        if (res.ok && data && data.success && typeof data.distanceKm === 'number') {
           const info: PincodeInfo = {
             pincode: clean,
             postOfficeName: data.postOfficeName || '',

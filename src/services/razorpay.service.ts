@@ -1,5 +1,27 @@
 import { insforge, isInsForgeConfigured } from '../lib/insforge';
+import { supabaseUrl, supabaseAnonKey } from '../lib/supabase';
 import { getGuestCartToken } from './cart.service';
+
+async function invokeRazorpayCheckoutDirect(payload: Record<string, unknown>, timeoutMs = 20000): Promise<{ ok: boolean; status: number; data: any }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${supabaseUrl}/functions/v1/razorpay-checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${supabaseAnonKey}`
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 import type { DeliveryInfo, CartItem } from '../types/store';
 
 export interface RazorpayCheckoutOptions {
@@ -178,15 +200,9 @@ export const razorpayService = {
 
     if (isInsForgeConfigured()) {
       try {
-        const invokePromise = insforge.functions.invoke('razorpay-checkout', {
-          body: payload
-        });
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Payment server timed out. Please try again.')), 20000)
-        );
-        const { data, error } = await Promise.race([invokePromise, timeoutPromise]);
+        const { ok, data } = await invokeRazorpayCheckoutDirect(payload, 20000);
 
-        if (!error && data && data.success) {
+        if (ok && data && data.success) {
           const clientKey = data.keyId && data.keyId !== 'rzp_test_placeholder' 
             ? data.keyId 
             : getRazorpayKeyId();
@@ -204,35 +220,24 @@ export const razorpayService = {
           };
         }
 
-        if (error || !data?.success) {
-          let contextErr: string | undefined;
-          try {
-            const ctx = (error as any)?.context;
-            if (ctx && typeof ctx.json === 'function') {
-              const parsed = await ctx.json();
-              contextErr = parsed?.error;
-            } else if (ctx?.error) {
-              contextErr = ctx.error;
-            }
-          } catch { }
-          const errMsg =
-            (data && data.error) ||
-            contextErr ||
-            error?.message ||
-            'Unable to initialize Razorpay payment order.';
-          console.error('Edge function razorpay-checkout error:', errMsg);
-          return {
-            success: false,
-            orderId: '',
-            orderNumber: '',
-            razorpayOrderId: '',
-            amount: 0,
-            currency: 'INR',
-            keyId: '',
-            error: errMsg
-          };
-        }
+        const errMsg =
+          (data && data.error) ||
+          'Unable to initialize Razorpay payment order.';
+        console.error('Edge function razorpay-checkout error:', errMsg);
+        return {
+          success: false,
+          orderId: '',
+          orderNumber: '',
+          razorpayOrderId: '',
+          amount: 0,
+          currency: 'INR',
+          keyId: '',
+          error: errMsg
+        };
       } catch (err: any) {
+        const msg = err?.name === 'AbortError'
+          ? 'Payment server timed out. Please try again.'
+          : (err?.message || 'Unable to connect to payment server. Please try again.');
         console.error('Edge function invoke error:', err);
         return {
           success: false,
@@ -242,7 +247,7 @@ export const razorpayService = {
           amount: 0,
           currency: 'INR',
           keyId: '',
-          error: err?.message || 'Unable to connect to payment server. Please try again.'
+          error: msg
         };
       }
     }
@@ -410,14 +415,15 @@ export const razorpayService = {
   }): Promise<PaymentVerificationResult> {
     if (isInsForgeConfigured()) {
       try {
-        const { data, error } = await insforge.functions.invoke('razorpay-checkout', {
-          body: {
+        const { ok, data } = await invokeRazorpayCheckoutDirect(
+          {
             action: 'verify-payment',
             ...params
-          }
-        });
+          },
+          20000
+        );
 
-        if (!error && data && data.success) {
+        if (ok && data && data.success) {
           return {
             success: true,
             verified: true,
@@ -433,10 +439,6 @@ export const razorpayService = {
             verified: false,
             error: data.error || 'Payment verification failed'
           };
-        }
-
-        if (error) {
-          console.warn('Edge function payment verification note:', error);
         }
       } catch (err) {
         console.warn('Edge function invoke error during verification, using direct DB update fallback:', err);

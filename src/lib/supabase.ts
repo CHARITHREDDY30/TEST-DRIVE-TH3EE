@@ -20,6 +20,34 @@ export function isSupabaseConfigured(): boolean {
   );
 }
 
+// Safe in-memory mutex lock with timeout to prevent browser navigator.locks deadlocks
+// across suspended tabs or multi-tab sessions in @supabase/supabase-js v2.
+const authLocks = new Map<string, Promise<unknown>>();
+
+async function safeAuthLock<R>(name: string, acquireTimeout: number, fn: () => Promise<R>): Promise<R> {
+  const prev = authLocks.get(name) || Promise.resolve();
+  const timeoutMs = acquireTimeout > 0 ? Math.min(acquireTimeout, 4000) : 4000;
+
+  let release!: () => void;
+  const current = new Promise<void>((res) => {
+    release = res;
+  });
+  authLocks.set(name, current);
+
+  try {
+    await Promise.race([
+      prev.catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))
+    ]);
+    return await fn();
+  } finally {
+    release();
+    if (authLocks.get(name) === current) {
+      authLocks.delete(name);
+    }
+  }
+}
+
 // Client-side Supabase instance initialized with public anonymous key ONLY.
 // Service-role keys must NEVER be exposed in frontend code.
 export const supabase = createClient(
@@ -29,7 +57,8 @@ export const supabase = createClient(
     auth: {
       persistSession: true,
       autoRefreshToken: true,
-      detectSessionInUrl: true
+      detectSessionInUrl: true,
+      lock: safeAuthLock
     }
   }
 );

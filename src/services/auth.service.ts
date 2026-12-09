@@ -103,8 +103,28 @@ export const authService = {
   async getCurrentUser(): Promise<AuthUser | null> {
     if (!isSupabaseConfigured()) return null;
     try {
-      const { data, error } = await supabase.auth.getUser();
-      if (error || !data?.user?.id) return null;
+      const result = await Promise.race([
+        supabase.auth.getUser(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000))
+      ]);
+      if (!result) return null;
+
+      const { data, error } = result;
+      if (error) {
+        const msg = (error.message || '').toLowerCase();
+        if (
+          msg.includes('refresh token') ||
+          msg.includes('jwt') ||
+          msg.includes('invalid claim') ||
+          msg.includes('session_not_found') ||
+          msg.includes('user from sub claim')
+        ) {
+          // Clear corrupted/expired local session so the user is not stuck in a broken state
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+        }
+        return null;
+      }
+      if (!data?.user?.id) return null;
 
       const mapped = this.mapUser(data.user);
       try {
