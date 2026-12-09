@@ -1080,24 +1080,28 @@ Deno.serve(async (req: Request): Promise<Response> => {
       const amountInPaise = Math.round(expectedTotal * 100);
 
       try {
-        const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Basic ${authString}`
+        const rzpRes = await fetchWithTimeoutServer(
+          'https://api.razorpay.com/v1/orders',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Basic ${authString}`
+            },
+            body: JSON.stringify({
+              amount: amountInPaise,
+              currency: 'INR',
+              receipt: orderNumber,
+              notes: {
+                order_id: orderId,
+                order_number: orderNumber,
+                customer_name: payload.customerName,
+                customer_phone: payload.customerPhone
+              }
+            })
           },
-          body: JSON.stringify({
-            amount: amountInPaise,
-            currency: 'INR',
-            receipt: orderNumber,
-            notes: {
-              order_id: orderId,
-              order_number: orderNumber,
-              customer_name: payload.customerName,
-              customer_phone: payload.customerPhone
-            }
-          })
-        });
+          12000
+        );
 
         if (!rzpRes.ok) {
           const errJson = await rzpRes.json().catch(() => ({}));

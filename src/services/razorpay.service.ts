@@ -74,20 +74,46 @@ export async function loadRazorpayScript(): Promise<boolean> {
   if ((window as any).Razorpay) return true;
 
   return new Promise((resolve) => {
-    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+
+    const timer = setTimeout(() => {
+      console.warn('Timed out loading Razorpay Checkout script.');
+      finish(Boolean((window as any).Razorpay));
+    }, 10000);
+
+    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]') as HTMLScriptElement | null;
     if (existing) {
-      existing.addEventListener('load', () => resolve(true));
-      existing.addEventListener('error', () => resolve(false));
-      return;
+      // If script already loaded or errored before listener was attached, remove and re-insert cleanly
+      if ((existing as any).dataset?.failed === 'true') {
+        existing.remove();
+      } else {
+        existing.addEventListener('load', () => finish(Boolean((window as any).Razorpay)));
+        existing.addEventListener('error', () => {
+          existing.dataset.failed = 'true';
+          finish(false);
+        });
+        // Poll briefly in case 'load' already fired before listener attachment
+        setTimeout(() => {
+          if ((window as any).Razorpay) finish(true);
+        }, 150);
+        return;
+      }
     }
 
     const script = document.createElement('script');
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.async = true;
-    script.onload = () => resolve(true);
+    script.onload = () => finish(true);
     script.onerror = () => {
+      script.dataset.failed = 'true';
       console.warn('Failed to load Razorpay Checkout script.');
-      resolve(false);
+      finish(false);
     };
     document.body.appendChild(script);
   });
@@ -152,9 +178,13 @@ export const razorpayService = {
 
     if (isInsForgeConfigured()) {
       try {
-        const { data, error } = await insforge.functions.invoke('razorpay-checkout', {
+        const invokePromise = insforge.functions.invoke('razorpay-checkout', {
           body: payload
         });
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Payment server timed out. Please try again.')), 20000)
+        );
+        const { data, error } = await Promise.race([invokePromise, timeoutPromise]);
 
         if (!error && data && data.success) {
           const clientKey = data.keyId && data.keyId !== 'rzp_test_placeholder' 
@@ -175,9 +205,19 @@ export const razorpayService = {
         }
 
         if (error || !data?.success) {
+          let contextErr: string | undefined;
+          try {
+            const ctx = (error as any)?.context;
+            if (ctx && typeof ctx.json === 'function') {
+              const parsed = await ctx.json();
+              contextErr = parsed?.error;
+            } else if (ctx?.error) {
+              contextErr = ctx.error;
+            }
+          } catch { }
           const errMsg =
             (data && data.error) ||
-            (error as any)?.context?.error ||
+            contextErr ||
             error?.message ||
             'Unable to initialize Razorpay payment order.';
           console.error('Edge function razorpay-checkout error:', errMsg);

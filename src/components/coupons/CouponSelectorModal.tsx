@@ -293,13 +293,12 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
                   return (
                     <div
                       key={coupon.id || coupon.code}
-                      className={`relative p-3.5 border transition-all ${
-                        isCurrent
+                      className={`relative p-3.5 border transition-all ${isCurrent
                           ? 'border-emerald-500 bg-emerald-50/50'
                           : isEligible
-                          ? 'border-neutral-300 hover:border-neutral-900 bg-white'
-                          : 'border-neutral-200 bg-neutral-50/70 opacity-85'
-                      }`}
+                            ? 'border-neutral-300 hover:border-neutral-900 bg-white'
+                            : 'border-neutral-200 bg-neutral-50/70 opacity-85'
+                        }`}
                     >
                       {/* Top Row: Coupon Code Badge & Apply Action */}
                       <div className="flex items-start justify-between gap-3">
@@ -373,8 +372,8 @@ export const CouponSelectorModal: React.FC<CouponSelectorModalProps> = ({
                               {coupon.ineligibleReason
                                 ? coupon.ineligibleReason
                                 : shortfall > 0
-                                ? `Add items worth ₹${shortfall.toLocaleString('en-IN')} more to unlock`
-                                : 'Conditions not met for your current bag'}
+                                  ? `Add items worth ₹${shortfall.toLocaleString('en-IN')} more to unlock`
+                                  : 'Conditions not met for your current bag'}
                             </span>
                             {minReq > 0 && shortfall > 0 && (
                               <span className="font-mono text-neutral-400">

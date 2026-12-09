@@ -1,4 +1,4 @@
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { supabase, isSupabaseConfigured, supabaseUrl, supabaseAnonKey } from '../lib/supabase';
 import type { AuthUser, AuthResponse, SavedAddress } from '../types/auth';
 import { validateEmail, evaluatePasswordStrength } from '../lib/auth-validators';
 
@@ -17,14 +17,39 @@ export const authService = {
       return () => {};
     }
     try {
-      const { data } = supabase.auth.onAuthStateChange(async (event, session) => {
+      const { data } = supabase.auth.onAuthStateChange((event, session) => {
         try {
           if (!session?.user) {
             callback(event, null);
             return;
           }
-          const user = await this.getCurrentUser();
-          callback(event, user);
+          // Map session.user synchronously to avoid calling supabase.auth.getUser() inside the auth lock
+          const mapped = this.mapUser(session.user);
+          callback(event, mapped);
+
+          // Enrich customer profile asynchronously outside the auth lock
+          setTimeout(async () => {
+            try {
+              const { data: customerRow } = await supabase
+                .from('customers')
+                .select('avatar_url, full_name, phone')
+                .eq('auth_user_id', session.user.id)
+                .maybeSingle();
+
+              if (customerRow && (customerRow.avatar_url || customerRow.full_name || customerRow.phone)) {
+                const enriched = { ...mapped, profile: mapped.profile ? { ...mapped.profile } : undefined };
+                if (customerRow.avatar_url) {
+                  enriched.avatar_url = customerRow.avatar_url;
+                  if (enriched.profile) enriched.profile.avatar_url = customerRow.avatar_url;
+                }
+                if (customerRow.full_name && !enriched.name) enriched.name = customerRow.full_name;
+                if (customerRow.phone && !enriched.phone) enriched.phone = customerRow.phone;
+                callback(event, enriched);
+              }
+            } catch {
+              // ignore non-critical profile enrichment errors
+            }
+          }, 0);
         } catch {
           callback(event, null);
         }
@@ -326,6 +351,26 @@ export const authService = {
       return { error: new Error('Supabase backend is not configured.') };
     }
     try {
+      // Preflight check: prevent redirecting to a raw 400 JSON page if the provider is not enabled in Supabase
+      try {
+        const settingsRes = await fetch(`${supabaseUrl}/auth/v1/settings`, {
+          headers: { apikey: supabaseAnonKey }
+        });
+        if (settingsRes.ok) {
+          const settings = await settingsRes.json();
+          if (settings?.external && settings.external[provider] === false) {
+            const label = provider.charAt(0).toUpperCase() + provider.slice(1);
+            return {
+              error: new Error(
+                `${label} Sign-In is not enabled yet on the server. Please sign in or create an account using your Email & Password.`
+              )
+            };
+          }
+        }
+      } catch {
+        // Proceed if settings preflight cannot be reached
+      }
+
       const redirectUrl = typeof window !== 'undefined' ? `${window.location.origin}/account` : undefined;
       const { data, error } = await supabase.auth.signInWithOAuth({
         provider,

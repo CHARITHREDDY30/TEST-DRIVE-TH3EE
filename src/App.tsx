@@ -63,6 +63,7 @@ import {
 import { CustomerAuthModal, CustomerAuthPortal, type AuthMode } from './components/auth/CustomerAuthModal';
 import { CustomerAccountView } from './components/auth/CustomerAccountView';
 import { ProductReviewsSection } from './components/reviews/ProductReviewsSection';
+import { SmoothImage } from './components/common/SmoothImage';
 import { BagView } from './components/bag/BagView';
 import { CheckoutView } from './components/checkout/CheckoutView';
 import { PaymentConfirmationReceipt } from './components/checkout/PaymentConfirmationReceipt';
@@ -2528,10 +2529,12 @@ function HomePageView({
                   isActive ? "opacity-100 z-10 pointer-events-auto" : "opacity-0 z-0 pointer-events-none"
                 )}
               >
-                <img 
+                <SmoothImage 
                   src={resolveProductImageUrl(slide.mobileImage || slide.image)} 
                   onError={handleImageLoadError}
                   alt={slide.title} 
+                  priority={idx === 0}
+                  skeletonClassName="bg-neutral-800/80"
                   className="w-full h-full object-cover object-[center_20%]" 
                 />
                 <div className={"absolute inset-0 bg-gradient-to-t " + (slide.bgGradient || "from-neutral-950 to-transparent") + " opacity-35 mix-blend-multiply"} />
@@ -2716,10 +2719,11 @@ function HomePageView({
                     className="group relative h-17 xs:h-18 rounded-xl overflow-hidden cursor-pointer shadow-2xs border border-neutral-200/80 active:scale-[0.98] transition-all duration-200"
                   >
                     {univ.image ? (
-                      <img 
+                      <SmoothImage 
                         src={resolveProductImageUrl(univ.image)} 
                         onError={handleImageLoadError}
                         alt={univ.title} 
+                        skeletonClassName="bg-neutral-800/70"
                         className={"w-full h-full object-cover " + focalClass} 
                       />
                     ) : (
@@ -3404,12 +3408,11 @@ function ProductCard({ product, navigate, addToBag, onQuickView = function() {},
           onTouchEnd={handleTouchEnd}
           className="aspect-[3/4] overflow-hidden bg-neutral-100 cursor-pointer relative w-full select-none"
         >
-          <img 
+          <SmoothImage 
             key={currentCardImage}
             src={resolveProductImageUrl(currentCardImage)} 
             onError={handleImageLoadError}
             alt={product.name} 
-            loading="lazy"
             className={"w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500 block " + (isOutOfStock ? "opacity-80 grayscale-[25%]" : "")} 
           />
           {product.badge && (
@@ -3710,10 +3713,12 @@ function ProductDetailInner({
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
           >
-            <img 
+            <SmoothImage 
               src={resolveProductImageUrl(activeImages[selectedImgIdx] || activeImages[0])} 
               onError={handleImageLoadError}
               alt={product.name} 
+              priority={true}
+              wrapperClassName="relative w-full h-full flex items-center justify-center overflow-hidden"
               className="max-w-full max-h-full w-auto h-auto object-contain object-center transition-all duration-300 block" 
             />
 
@@ -3758,7 +3763,7 @@ function ProductDetailInner({
                     onClick={function() { setSelectedImgIdx(i); }}
                     className={"w-14 sm:w-16 h-18 sm:h-20 border-2 shrink-0 overflow-hidden bg-neutral-100 rounded-xl " + (selectedImgIdx === i ? "border-[#E51E2B]" : "border-neutral-200")}
                   >
-                    <img 
+                    <SmoothImage 
                       src={resolveProductImageUrl(imgRef)} 
                       onError={handleImageLoadError}
                       alt="" 
@@ -4219,10 +4224,11 @@ function QuickViewModal({ product, onClose, onNavigate, onAddToBag, onShare = fu
         </div>
         <div className="flex flex-col sm:row gap-4">
           <div className="w-full sm:w-32 h-44 sm:h-40 bg-neutral-100 shrink-0 overflow-hidden rounded-xl">
-            <img 
+            <SmoothImage 
               src={resolveProductImageUrl(img)} 
               onError={handleImageLoadError}
               alt="" 
+              priority={true}
               className="w-full h-full object-cover object-center" 
             />
           </div>

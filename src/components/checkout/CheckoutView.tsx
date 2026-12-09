@@ -482,14 +482,17 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
     setIsProcessingPayment(true);
 
-    // Resolve or ensure verified customer profile for authenticated patrons
+    // Resolve or ensure verified customer profile for authenticated patrons (with timeout so it never blocks payment)
     let resolvedCustomerId: string | null = null;
     if (currentUser) {
       try {
-        resolvedCustomerId = await customerService.ensureCustomerRecord(currentUser, {
-          name: deliveryInfo.fullName || currentUser.name,
-          phone: deliveryInfo.phone || currentUser.phone
-        });
+        resolvedCustomerId = await Promise.race([
+          customerService.ensureCustomerRecord(currentUser, {
+            name: deliveryInfo.fullName || currentUser.name,
+            phone: deliveryInfo.phone || currentUser.phone
+          }),
+          new Promise<string | null>((resolve) => setTimeout(() => resolve(currentUser.id), 5000))
+        ]);
       } catch (custErr: any) {
         console.warn('Customer verification note:', custErr);
         resolvedCustomerId = currentUser.id;
