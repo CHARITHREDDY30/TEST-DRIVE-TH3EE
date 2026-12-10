@@ -700,12 +700,12 @@ export const authService = {
   },
 
   /**
-   * Send 6-digit WhatsApp OTP for NEW customer signup verification only.
+   * Send 6-digit SMS OTP via Supabase Phone Auth for NEW customer signup only.
+   * Pre-checks duplicate verified phone numbers and Supabase Phone provider status.
    */
-  async sendSignupWhatsAppOtp(phone: string): Promise<{
+  async sendSignupSmsOtp(phone: string, email?: string): Promise<{
     success: boolean;
     phoneE164?: string;
-    expiresInSeconds?: number;
     cooldownSeconds?: number;
     retryAfterSeconds?: number;
     code?: string;
@@ -715,112 +715,165 @@ export const authService = {
       return { success: false, error: 'Backend is not configured.' };
     }
     try {
-      const res = await fetch(`${supabaseUrl}/functions/v1/whatsapp-otp`, {
+      // 1. Pre-check duplicate verified phone / email
+      const checkRes = await fetch(`${supabaseUrl}/functions/v1/sms-otp`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           apikey: supabaseAnonKey,
           Authorization: `Bearer ${supabaseAnonKey}`
         },
-        body: JSON.stringify({ action: 'send-otp', phone })
+        body: JSON.stringify({ action: 'check-phone', phone, email })
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
+      const checkData = await checkRes.json().catch(() => ({}));
+      if (!checkRes.ok || !checkData?.success) {
         return {
           success: false,
-          code: data?.code,
-          retryAfterSeconds: data?.retryAfterSeconds,
-          error: data?.error || 'Failed to send WhatsApp OTP.'
+          code: checkData?.code,
+          error: checkData?.error || 'Unable to verify mobile number availability.'
         };
       }
-      return data;
+
+      const phoneE164 = checkData.phoneE164 as string;
+
+      // 2. Preflight check: verify Supabase Phone Auth SMS provider is enabled
+      try {
+        const settingsRes = await fetch(`${supabaseUrl}/auth/v1/settings`, {
+          headers: { apikey: supabaseAnonKey }
+        });
+        if (settingsRes.ok) {
+          const settings = await settingsRes.json();
+          if (settings?.external && settings.external.phone === false) {
+            return {
+              success: false,
+              code: 'SMS_NOT_CONFIGURED',
+              error:
+                'SMS OTP is not activated yet on Supabase. Please configure your SMS provider (e.g. Twilio) in Supabase Phone Auth settings.'
+            };
+          }
+        }
+      } catch {
+        // Continue to signInWithOtp if settings preflight cannot be reached
+      }
+
+      // 3. Dispatch 6-digit SMS OTP via Supabase Phone Auth
+      const { error } = await supabase.auth.signInWithOtp({
+        phone: phoneE164,
+        options: {
+          shouldCreateUser: true
+        }
+      });
+
+      if (error) {
+        const msg = (error.message || '').toLowerCase();
+        if (msg.includes('rate') || msg.includes('security') || msg.includes('60')) {
+          return {
+            success: false,
+            code: 'RESEND_COOLDOWN',
+            retryAfterSeconds: 60,
+            error: error.message
+          };
+        }
+        return {
+          success: false,
+          error: error.message || 'Failed to send SMS OTP.'
+        };
+      }
+
+      return {
+        success: true,
+        phoneE164,
+        cooldownSeconds: 60
+      };
     } catch (err: any) {
-      return { success: false, error: err?.message || 'Unable to connect to WhatsApp OTP service.' };
+      return { success: false, error: err?.message || 'Unable to connect to SMS OTP service.' };
     }
   },
 
   /**
-   * Verify 6-digit WhatsApp OTP for NEW customer signup.
+   * Verify 6-digit SMS OTP via Supabase Phone Auth, attach Email + Password + Name,
+   * and sync verified phone number into public.customers.
    */
-  async verifySignupWhatsAppOtp(phone: string, otp: string): Promise<{
-    success: boolean;
-    verified?: boolean;
-    phoneE164?: string;
-    verificationToken?: string;
-    attemptsRemaining?: number;
-    code?: string;
-    error?: string;
-  }> {
-    if (!isSupabaseConfigured()) {
-      return { success: false, error: 'Backend is not configured.' };
-    }
-    try {
-      const res = await fetch(`${supabaseUrl}/functions/v1/whatsapp-otp`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${supabaseAnonKey}`
-        },
-        body: JSON.stringify({ action: 'verify-otp', phone, otp })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
-        return {
-          success: false,
-          code: data?.code,
-          attemptsRemaining: data?.attemptsRemaining,
-          error: data?.error || 'Invalid or expired WhatsApp OTP.'
-        };
-      }
-      return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Unable to verify WhatsApp OTP.' };
-    }
-  },
-
-  /**
-   * Complete NEW customer signup ONLY after WhatsApp OTP verification, then sign in.
-   */
-  async completeWhatsAppVerifiedSignup(params: {
+  async verifySignupSmsOtpAndComplete(params: {
+    phone: string;
+    otp: string;
     email: string;
     password: string;
     name: string;
-    phone: string;
-    verificationToken: string;
   }): Promise<AuthResponse> {
     if (!isSupabaseConfigured()) {
       return { user: null, error: new Error('Backend is not configured.') };
     }
+    const cleanOtp = (params.otp || '').replace(/\D/g, '').trim();
+    const cleanEmail = (params.email || '').trim().toLowerCase();
+    const cleanName = (params.name || '').trim();
+
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return { user: null, error: new Error('Please enter the 6-digit SMS OTP.') };
+    }
+
     try {
-      const res = await fetch(`${supabaseUrl}/functions/v1/whatsapp-otp`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${supabaseAnonKey}`
-        },
-        body: JSON.stringify({
-          action: 'complete-signup',
-          email: params.email.trim().toLowerCase(),
-          password: params.password,
-          name: params.name.trim(),
-          phone: params.phone,
-          verificationToken: params.verificationToken
-        })
+      const { data, error } = await supabase.auth.verifyOtp({
+        phone: params.phone,
+        token: cleanOtp,
+        type: 'sms'
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
+
+      if (error || !data?.session || !data?.user) {
         return {
           user: null,
-          error: new Error(data?.error || 'Failed to complete verified signup.')
+          error: new Error(error?.message || 'Invalid or expired SMS OTP. Please try again.')
         };
       }
-      return await this.signIn(params.email, params.password);
+
+      // Attach email, password, and customer metadata so email/password login also works
+      const { data: updatedData, error: updateErr } = await supabase.auth.updateUser({
+        email: cleanEmail,
+        password: params.password,
+        data: {
+          name: cleanName,
+          full_name: cleanName,
+          phone: params.phone,
+          phone_verified: true
+        }
+      });
+
+      if (updateErr) {
+        return {
+          user: null,
+          error: new Error(updateErr.message || 'Phone verified, but failed to save email/password.')
+        };
+      }
+
+      // Sync verified phone record in public.customers via Edge Function
+      try {
+        await fetch(`${supabaseUrl}/functions/v1/sms-otp`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: supabaseAnonKey,
+            Authorization: `Bearer ${data.session.access_token}`
+          },
+          body: JSON.stringify({
+            action: 'sync-verified-customer',
+            phone: params.phone,
+            email: cleanEmail,
+            name: cleanName
+          })
+        });
+      } catch {
+        // Non-blocking sync fallback
+      }
+
+      const finalUser = updatedData?.user || data.user;
+      return {
+        user: this.mapUser(finalUser),
+        error: null
+      };
     } catch (err: any) {
       return {
         user: null,
-        error: new Error(err?.message || 'Unexpected error completing signup.')
+        error: new Error(err?.message || 'Unexpected error verifying SMS OTP.')
       };
     }
   }

@@ -32,6 +32,14 @@ enable_signup = true
 enable_confirmations = false
 otp_length = 6
 
+[auth.sms]
+enable_signup = true
+enable_confirmations = true
+max_frequency = "60s"
+otp_expiry = 300
+otp_length = 6
+template = "Your TH3EE verification code is {{ .Code }}. Valid for 5 minutes."
+
 [functions.razorpay-checkout]
 verify_jwt = false
 
@@ -41,5 +49,5 @@ verify_jwt = false
 [functions.social-preview]
 verify_jwt = false
 
-[functions.whatsapp-otp]
+[functions.sms-otp]
 verify_jwt = false

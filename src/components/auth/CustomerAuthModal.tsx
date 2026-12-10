@@ -21,7 +21,7 @@ import type { AuthUser } from '../../types/auth';
 import PasswordStrengthMeter from './PasswordStrengthMeter';
 import { evaluatePasswordStrength, validateEmail } from '../../lib/auth-validators';
 
-export type AuthMode = 'login' | 'register' | 'forgot-password' | 'reset-password' | 'verify-email' | 'verify-whatsapp';
+export type AuthMode = 'login' | 'register' | 'forgot-password' | 'reset-password' | 'verify-email' | 'verify-sms';
 
 export interface CustomerAuthPortalProps {
   initialMode?: AuthMode;
@@ -83,12 +83,13 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
   // Email correction in verification view
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [editEmailValue, setEditEmailValue] = useState('');
-  const [pendingWhatsAppSignup, setPendingWhatsAppSignup] = useState<{
+  const [pendingSmsSignup, setPendingSmsSignup] = useState<{
     name: string;
     email: string;
     phone: string;
     password: string;
   } | null>(null);
+  const [smsOtpAttempts, setSmsOtpAttempts] = useState(0);
 
   // Real-time email validation flag for Change 2 check icon
   const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
@@ -206,7 +207,7 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
     }
   };
 
-  // Handle Register (New Customer Signup -> WhatsApp OTP Verification -> Create Account)
+  // Handle Register (New Customer Signup -> SMS OTP Verification -> Create Account)
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -226,7 +227,7 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
       return;
     }
     if (!/^([6-9]\d{9}|\+?[1-9]\d{8,14})$/.test(cleanPhone)) {
-      setError('Please enter a valid 10-digit mobile number for WhatsApp OTP verification.');
+      setError('Please enter a valid 10-digit mobile number for SMS OTP verification.');
       return;
     }
 
@@ -242,71 +243,78 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
     }
 
     setLoading(true);
-    const otpRes = await authService.sendSignupWhatsAppOtp(cleanPhone);
+    const otpRes = await authService.sendSignupSmsOtp(cleanPhone, cleanEmail);
     setLoading(false);
 
     if (!otpRes.success) {
       if (otpRes.retryAfterSeconds) {
         setResendCooldown(otpRes.retryAfterSeconds);
       }
-      setError(otpRes.error || 'Unable to send WhatsApp verification OTP. Please try again.');
+      setError(otpRes.error || 'Unable to send SMS verification OTP. Please try again.');
       return;
     }
 
     const normalizedPhone = otpRes.phoneE164 || cleanPhone;
-    setPendingWhatsAppSignup({
+    setPendingSmsSignup({
       name: cleanName,
       email: cleanEmail,
       phone: normalizedPhone,
       password
     });
+    setSmsOtpAttempts(0);
     setOtpDigits(['', '', '', '', '', '']);
-    setMode('verify-whatsapp');
-    setSuccessMessage(`We sent a 6-digit OTP to your WhatsApp (${normalizedPhone}). Valid for 5 minutes.`);
+    setMode('verify-sms');
+    setSuccessMessage(`We sent a 6-digit SMS OTP to ${normalizedPhone}. Valid for 5 minutes.`);
     setResendCooldown(otpRes.cooldownSeconds || 60);
     setTimeout(() => {
       otpInputRefs.current[0]?.focus();
     }, 150);
   };
 
-  // Handle WhatsApp OTP Verify & Complete Signup
-  const handleVerifyWhatsAppSubmit = async (e: React.FormEvent) => {
+  // Handle SMS OTP Verify & Complete Signup
+  const handleVerifySmsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSuccessMessage('');
 
-    if (!pendingWhatsAppSignup) {
+    if (!pendingSmsSignup) {
       setError('Signup details expired. Please enter your details again.');
       setMode('register');
       return;
     }
 
+    if (smsOtpAttempts >= 5) {
+      setError('Maximum 5 incorrect attempts reached. Please request a new SMS OTP.');
+      return;
+    }
+
     const otpCode = fullOtpString.replace(/\D/g, '').trim();
     if (otpCode.length !== 6) {
-      setError('Please enter the complete 6-digit WhatsApp OTP.');
+      setError('Please enter the complete 6-digit SMS OTP.');
       return;
     }
 
     setLoading(true);
-    const verifyRes = await authService.verifySignupWhatsAppOtp(pendingWhatsAppSignup.phone, otpCode);
-    if (!verifyRes.success || !verifyRes.verificationToken) {
-      setLoading(false);
-      setError(verifyRes.error || 'Invalid or expired OTP.');
-      return;
-    }
-
-    const signupRes = await authService.completeWhatsAppVerifiedSignup({
-      ...pendingWhatsAppSignup,
-      verificationToken: verifyRes.verificationToken
+    const signupRes = await authService.verifySignupSmsOtpAndComplete({
+      ...pendingSmsSignup,
+      otp: otpCode
     });
     setLoading(false);
 
     if (signupRes.error || !signupRes.user) {
-      setError(signupRes.error?.message || 'Unable to complete account creation.');
+      const nextAttempts = smsOtpAttempts + 1;
+      setSmsOtpAttempts(nextAttempts);
+      const remaining = Math.max(0, 5 - nextAttempts);
+      setError(
+        remaining === 0
+          ? 'Maximum 5 incorrect attempts reached. Please request a new SMS OTP.'
+          : `${signupRes.error?.message || 'Invalid or expired OTP.'} (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`
+      );
       return;
     }
 
-    setPendingWhatsAppSignup(null);
+    setPendingSmsSignup(null);
+    setSmsOtpAttempts(0);
     showNotification?.(`Welcome to TH3EE, ${signupRes.user.name || signupRes.user.email}!`);
     onSuccess?.(signupRes.user);
     if (onClose) onClose();
@@ -316,23 +324,24 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
     }
   };
 
-  // Handle Resend WhatsApp OTP
-  const handleResendWhatsAppOtp = async () => {
-    if (resendCooldown > 0 || !pendingWhatsAppSignup) return;
+  // Handle Resend SMS OTP
+  const handleResendSmsOtp = async () => {
+    if (resendCooldown > 0 || !pendingSmsSignup) return;
     setError('');
     setSuccessMessage('');
     setResendLoading(true);
-    const res = await authService.sendSignupWhatsAppOtp(pendingWhatsAppSignup.phone);
+    const res = await authService.sendSignupSmsOtp(pendingSmsSignup.phone, pendingSmsSignup.email);
     setResendLoading(false);
 
     if (!res.success) {
       if (res.retryAfterSeconds) setResendCooldown(res.retryAfterSeconds);
-      setError(res.error || 'Unable to resend WhatsApp OTP.');
+      setError(res.error || 'Unable to resend SMS OTP.');
       return;
     }
 
+    setSmsOtpAttempts(0);
     setOtpDigits(['', '', '', '', '', '']);
-    setSuccessMessage(`A fresh 6-digit OTP was sent to WhatsApp (${pendingWhatsAppSignup.phone}).`);
+    setSuccessMessage(`A fresh 6-digit SMS OTP was sent to ${pendingSmsSignup.phone}.`);
     setResendCooldown(res.cooldownSeconds || 60);
     setTimeout(() => {
       otpInputRefs.current[0]?.focus();
@@ -815,7 +824,7 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       required={mode === 'register'}
-                      placeholder="WhatsApp Mobile Number (10 digits)" 
+                      placeholder="Mobile Number (10 digits for SMS OTP)" 
                       className="w-full bg-transparent border-none text-sm text-slate-800 placeholder-slate-400 focus:outline-none pl-3 font-sans"
                     />
                   </div>
@@ -1071,13 +1080,13 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
             </form>
           )}
 
-          {/* ================= MODE: VERIFY WHATSAPP OTP (SIGNUP ONLY) ================= */}
-          {mode === 'verify-whatsapp' && (
+          {/* ================= MODE: VERIFY SMS OTP (NEW CUSTOMER SIGNUP ONLY) ================= */}
+          {mode === 'verify-sms' && (
             <div className="space-y-4">
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between text-xs">
                 <div>
-                  <span className="text-slate-500 block font-sans">WhatsApp Verification for:</span>
-                  <span className="font-bold text-slate-900 font-mono">{pendingWhatsAppSignup?.phone || phone}</span>
+                  <span className="text-slate-500 block font-sans">SMS Verification for:</span>
+                  <span className="font-bold text-slate-900 font-mono">{pendingSmsSignup?.phone || phone}</span>
                 </div>
                 <button
                   type="button"
@@ -1092,10 +1101,10 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
                 </button>
               </div>
 
-              <form onSubmit={handleVerifyWhatsAppSubmit} className="space-y-4">
+              <form onSubmit={handleVerifySmsSubmit} className="space-y-4">
                 <div>
                   <label className="text-[11px] font-bold uppercase text-slate-500 tracking-wider block mb-2">
-                    Enter 6-Digit WhatsApp OTP (Expires in 5m)
+                    Enter 6-Digit SMS OTP (Expires in 5m)
                   </label>
                   <div className="flex gap-2 justify-between">
                     {otpDigits.map((digit, idx) => (
@@ -1118,17 +1127,17 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={loading || fullOtpString.length < 6}
+                  disabled={loading || fullOtpString.length < 6 || smsOtpAttempts >= 5}
                   className="w-full min-h-[48px] py-3.5 px-4 rounded-full bg-brand-500 hover:bg-brand-600 text-white font-poppins font-bold text-xs uppercase tracking-wider transition-colors shadow-md shadow-brand-500/25 active:scale-95 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
                 >
-                  {loading ? 'VERIFYING & CREATING ACCOUNT...' : 'Verify WhatsApp & Create Account'}
+                  {loading ? 'VERIFYING & CREATING ACCOUNT...' : 'Verify SMS & Create Account'}
                 </button>
               </form>
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
                 <button
                   type="button"
-                  onClick={handleResendWhatsAppOtp}
+                  onClick={handleResendSmsOtp}
                   disabled={resendCooldown > 0 || resendLoading}
                   className={`font-semibold transition-colors ${
                     resendCooldown > 0
@@ -1139,8 +1148,8 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
                   {resendLoading
                     ? 'Sending...'
                     : resendCooldown > 0
-                      ? `Resend OTP in ${resendCooldown}s`
-                      : 'Resend WhatsApp OTP'}
+                      ? `Resend SMS in ${resendCooldown}s`
+                      : 'Resend SMS OTP'}
                 </button>
 
                 <button
