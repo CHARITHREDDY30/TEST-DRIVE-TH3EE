@@ -40,3 +40,6 @@ verify_jwt = false
 
 [functions.social-preview]
 verify_jwt = false
+
+[functions.whatsapp-otp]
+verify_jwt = false

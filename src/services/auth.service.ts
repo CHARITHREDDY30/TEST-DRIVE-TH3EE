@@ -697,6 +697,132 @@ export const authService = {
     } catch (err: any) {
       return { user: null, error: new Error(err?.message || 'Profile update failed.') };
     }
+  },
+
+  /**
+   * Send 6-digit WhatsApp OTP for NEW customer signup verification only.
+   */
+  async sendSignupWhatsAppOtp(phone: string): Promise<{
+    success: boolean;
+    phoneE164?: string;
+    expiresInSeconds?: number;
+    cooldownSeconds?: number;
+    retryAfterSeconds?: number;
+    code?: string;
+    error?: string;
+  }> {
+    if (!isSupabaseConfigured()) {
+      return { success: false, error: 'Backend is not configured.' };
+    }
+    try {
+      const res = await fetch(`${supabaseUrl}/functions/v1/whatsapp-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${supabaseAnonKey}`
+        },
+        body: JSON.stringify({ action: 'send-otp', phone })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          success: false,
+          code: data?.code,
+          retryAfterSeconds: data?.retryAfterSeconds,
+          error: data?.error || 'Failed to send WhatsApp OTP.'
+        };
+      }
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Unable to connect to WhatsApp OTP service.' };
+    }
+  },
+
+  /**
+   * Verify 6-digit WhatsApp OTP for NEW customer signup.
+   */
+  async verifySignupWhatsAppOtp(phone: string, otp: string): Promise<{
+    success: boolean;
+    verified?: boolean;
+    phoneE164?: string;
+    verificationToken?: string;
+    attemptsRemaining?: number;
+    code?: string;
+    error?: string;
+  }> {
+    if (!isSupabaseConfigured()) {
+      return { success: false, error: 'Backend is not configured.' };
+    }
+    try {
+      const res = await fetch(`${supabaseUrl}/functions/v1/whatsapp-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${supabaseAnonKey}`
+        },
+        body: JSON.stringify({ action: 'verify-otp', phone, otp })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          success: false,
+          code: data?.code,
+          attemptsRemaining: data?.attemptsRemaining,
+          error: data?.error || 'Invalid or expired WhatsApp OTP.'
+        };
+      }
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Unable to verify WhatsApp OTP.' };
+    }
+  },
+
+  /**
+   * Complete NEW customer signup ONLY after WhatsApp OTP verification, then sign in.
+   */
+  async completeWhatsAppVerifiedSignup(params: {
+    email: string;
+    password: string;
+    name: string;
+    phone: string;
+    verificationToken: string;
+  }): Promise<AuthResponse> {
+    if (!isSupabaseConfigured()) {
+      return { user: null, error: new Error('Backend is not configured.') };
+    }
+    try {
+      const res = await fetch(`${supabaseUrl}/functions/v1/whatsapp-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${supabaseAnonKey}`
+        },
+        body: JSON.stringify({
+          action: 'complete-signup',
+          email: params.email.trim().toLowerCase(),
+          password: params.password,
+          name: params.name.trim(),
+          phone: params.phone,
+          verificationToken: params.verificationToken
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          user: null,
+          error: new Error(data?.error || 'Failed to complete verified signup.')
+        };
+      }
+      return await this.signIn(params.email, params.password);
+    } catch (err: any) {
+      return {
+        user: null,
+        error: new Error(err?.message || 'Unexpected error completing signup.')
+      };
+    }
   }
 };
 
