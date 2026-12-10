@@ -207,7 +207,7 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
     }
   };
 
-  // Handle Register (New Customer Signup -> SMS OTP Verification -> Create Account)
+  // Handle Register (Email + Password -> 6-digit Email OTP verification when confirmations enabled)
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -226,10 +226,6 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
       setError('Please provide a valid email address.');
       return;
     }
-    if (!/^([6-9]\d{9}|\+?[1-9]\d{8,14})$/.test(cleanPhone)) {
-      setError('Please enter a valid 10-digit mobile number for SMS OTP verification.');
-      return;
-    }
 
     const strength = evaluatePasswordStrength(password);
     if (!strength.isValid) {
@@ -243,32 +239,37 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
     }
 
     setLoading(true);
-    const otpRes = await authService.sendSignupSmsOtp(cleanPhone, cleanEmail);
+    const result = await authService.register({
+      email: cleanEmail,
+      password,
+      name: cleanName,
+      phone: cleanPhone
+    });
     setLoading(false);
 
-    if (!otpRes.success) {
-      if (otpRes.retryAfterSeconds) {
-        setResendCooldown(otpRes.retryAfterSeconds);
-      }
-      setError(otpRes.error || 'Unable to send SMS verification OTP. Please try again.');
+    if (result.error) {
+      setError(result.error.message || 'Registration failed. Please try again.');
       return;
     }
 
-    const normalizedPhone = otpRes.phoneE164 || cleanPhone;
-    setPendingSmsSignup({
-      name: cleanName,
-      email: cleanEmail,
-      phone: normalizedPhone,
-      password
-    });
-    setSmsOtpAttempts(0);
-    setOtpDigits(['', '', '', '', '', '']);
-    setMode('verify-sms');
-    setSuccessMessage(`We sent a 6-digit SMS OTP to ${normalizedPhone}. Valid for 5 minutes.`);
-    setResendCooldown(otpRes.cooldownSeconds || 60);
-    setTimeout(() => {
-      otpInputRefs.current[0]?.focus();
-    }, 150);
+    if (result.requiresVerification) {
+      resetForm();
+      setMode('verify-email');
+      setEmail(cleanEmail);
+      setSuccessMessage('We sent a 6-digit verification code to your email. Valid for 5 minutes.');
+      setResendCooldown(60);
+      setTimeout(() => {
+        otpInputRefs.current[0]?.focus();
+      }, 150);
+    } else if (result.user) {
+      showNotification?.(`Welcome to TH3EE, ${result.user.name || result.user.email}!`);
+      onSuccess?.(result.user);
+      if (onClose) onClose();
+      const redirectTarget = getRedirectTarget();
+      if (navigate) {
+        navigate(redirectTarget);
+      }
+    }
   };
 
   // Handle SMS OTP Verify & Complete Signup
@@ -824,7 +825,7 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       required={mode === 'register'}
-                      placeholder="Mobile Number (10 digits for SMS OTP)" 
+                      placeholder="Mobile Phone (10 digits)" 
                       className="w-full bg-transparent border-none text-sm text-slate-800 placeholder-slate-400 focus:outline-none pl-3 font-sans"
                     />
                   </div>

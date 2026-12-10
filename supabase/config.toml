@@ -30,7 +30,17 @@ enable_signup = true
 [auth.email]
 enable_signup = true
 enable_confirmations = false
+max_frequency = "60s"
 otp_length = 6
+otp_expiry = 300
+
+[auth.email.template.confirmation]
+subject = "Verify your email – TH3EE"
+content_path = "./supabase/templates/confirmation.html"
+
+[auth.email.template.recovery]
+subject = "Reset your password – TH3EE"
+content_path = "./supabase/templates/recovery.html"
 
 [auth.sms]
 enable_signup = true
