@@ -217,7 +217,7 @@ export const authService = {
         ) {
           return {
             user: null,
-            error: new Error('An account with this email already exists. Please sign in instead.')
+            error: new Error("You can't sign up — you already have an account with this email. Please sign in instead.")
           };
         }
         return {
@@ -227,6 +227,14 @@ export const authService = {
       }
 
       const rawUser = data?.user;
+      // Supabase returns an empty identities array when an already-registered email tries to sign up again
+      if (rawUser && Array.isArray(rawUser.identities) && rawUser.identities.length === 0) {
+        return {
+          user: null,
+          error: new Error("You can't sign up — you already have an account with this email. Please sign in instead.")
+        };
+      }
+
       const requiresVerification = Boolean(!data?.session && rawUser && !rawUser.email_confirmed_at);
 
       const user: AuthUser = rawUser?.id

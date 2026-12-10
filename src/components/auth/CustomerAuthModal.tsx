@@ -1167,45 +1167,6 @@ export const CustomerAuthPortal: React.FC<CustomerAuthPortalProps> = ({
           {/* ================= MODE: VERIFY EMAIL ================= */}
           {mode === 'verify-email' && (
             <div className="space-y-4">
-              <div className="bg-red-50/60 border border-red-100 rounded-2xl p-3.5 text-xs text-slate-600 font-sans space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-800">Verification Target:</span>
-                  <button 
-                    type="button"
-                    onClick={() => {
-                      setIsEditingEmail(!isEditingEmail);
-                      setEditEmailValue(email);
-                    }}
-                    className="text-brand-500 hover:underline flex items-center gap-1 font-bold text-[11px]"
-                  >
-                    <Edit2 className="w-3 h-3" />
-                    <span>{isEditingEmail ? 'Cancel' : 'Edit Email'}</span>
-                  </button>
-                </div>
-                <div className="font-mono text-slate-900 font-semibold">{email}</div>
-              </div>
-
-              {isEditingEmail && (
-                <form onSubmit={handleUpdateEmailAndResend} className="p-3 bg-white border border-slate-200 rounded-2xl space-y-2">
-                  <label className="text-[11px] font-bold uppercase text-slate-500 block">Correct Email Address</label>
-                  <input 
-                    type="email"
-                    value={editEmailValue}
-                    onChange={(e) => setEditEmailValue(e.target.value)}
-                    required
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-full focus:border-brand-500 focus:outline-none"
-                    placeholder="correct@domain.com"
-                  />
-                  <button 
-                    type="submit" 
-                    disabled={resendLoading}
-                    className="w-full py-2 bg-slate-900 text-white rounded-full text-xs font-bold uppercase tracking-wider hover:bg-brand-500 transition-colors"
-                  >
-                    {resendLoading ? 'Resending...' : 'Update & Resend Code'}
-                  </button>
-                </form>
-              )}
-
               {/* 6 Digits OTP */}
               <form onSubmit={handleVerifyEmailSubmit} className="space-y-4">
                 <div>
