@@ -224,19 +224,14 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
           console.warn('Auto pass image upload note:', imgErr);
         }
 
-        // 1. Dedicated WhatsApp Message Format (uses th3ee.in/pass-card OG preview so WhatsApp displays the Membership Card image!)
+        // 1. Dedicated WhatsApp Message Format (exact preferred copy + th3ee.in/pass-card OG preview link)
         const whatsappMessage = [
-          passShareLink,
+          `Hey ${firstName}! 🔥 You just earned +${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''} (${manualReason.trim()})!`,
           '',
-          `Hey *${firstName}*! 🔥`,
-          `You just earned *+${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''}*! (*${stampLabel} Stamps*)`,
+          `Collect 7 badges to unlock a FREE 240 GSM Heavyweight Cult Tee. Plus, we have live drop offers & FREE delivery on orders ₹1,499+ waiting for you!`,
           '',
-          remaining === 0
-            ? `🎉 *FREE GIFT UNLOCKED:* Your complimentary 240 GSM Cult Tee is ready! Claim it on your Member Pass now.`
-            : `🎁 *Shop again* to earn *${remaining} more badge${remaining === 1 ? '' : 's'}* and receive a *FREE GIFT* (Complimentary 240 GSM Heavyweight Cult Tee)!`,
-          `✨ Plus, active drop offers & *FREE Delivery* on orders ₹1,499+ are live right now.`,
-          '',
-          `🛒 *Shop Next Drop:* https://th3ee.in/shop`
+          `Shop your next drop now: https://th3ee.in/shop`,
+          `Your Official Member Pass: ${passShareLink}`
         ].join('\n');
 
         // 2. Dedicated Gmail / Email Format
