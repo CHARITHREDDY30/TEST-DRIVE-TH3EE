@@ -106,6 +106,121 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
     emailBody: string;
   } | null>(null);
   const [downloadingPassImg, setDownloadingPassImg] = useState(false);
+  const [preparingShare, setPreparingShare] = useState(false);
+
+  const prepareLoyaltyShareForCustomer = async (customerId: string, deltaAdded = 0, reason = '') => {
+    const targetCust = customers.find((c) => c.id === customerId);
+    if (!targetCust) {
+      showNotification({ type: 'error', message: 'Please select a customer first.' });
+      return;
+    }
+
+    setPreparingShare(true);
+    try {
+      const fullName = targetCust.full_name || 'Cult Member';
+      const firstName = fullName.split(' ')[0];
+      const cleanPhone = String(targetCust.phone || '').replace(/\D/g, '');
+      const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+      const existingActiveForCust = stamps.filter(
+        (s) => s.customer_id === customerId && s.status === 'active'
+      ).length;
+      const totalRequired = settings.stampsPerReward || 7;
+      const updatedStamps = Math.min(totalRequired, existingActiveForCust + Math.max(0, deltaAdded));
+      const remaining = Math.max(0, totalRequired - updatedStamps);
+      const memberCode = customerId.slice(-6).toUpperCase();
+      const dateStr = new Date().toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+      }).toUpperCase();
+      const verifyUrl = `https://th3ee.in/verify-pass?member=${encodeURIComponent(memberCode)}`;
+
+      let passImageUrl = verifyUrl;
+      let passShareLink = verifyUrl;
+      const stampLabel = `${updatedStamps.toString().padStart(2, '0')}/${totalRequired.toString().padStart(2, '0')}`;
+      try {
+        const passAsset = await renderPassBadgeBlob({
+          memberName: fullName,
+          memberEmail: targetCust.email || '',
+          memberCode,
+          stampsCount: updatedStamps,
+          totalStamps: totalRequired,
+          dateStr,
+          verificationUrl: verifyUrl
+        });
+        if (passAsset) {
+          const passFile = new File([passAsset.blob], passAsset.filename, { type: 'image/png' });
+          const uploaded = await uploadService.uploadImage(passFile, 'passes');
+          if (uploaded?.url) {
+            passImageUrl = uploaded.url;
+            const imgPath = uploaded.key || uploaded.url;
+            passShareLink = `https://th3ee.in/pass-card?img=${encodeURIComponent(imgPath)}&member=${encodeURIComponent(memberCode)}&stamps=${encodeURIComponent(stampLabel)}`;
+          }
+        }
+      } catch (imgErr) {
+        console.warn('Auto pass image upload note:', imgErr);
+      }
+
+      const headline =
+        deltaAdded > 0
+          ? `Hey ${firstName}! 🔥 You just earned +${deltaAdded} Official TH3EE Loyalty Badge${deltaAdded > 1 ? 's' : ''}${reason ? ` (${reason})` : ''}!`
+          : `Hey ${firstName}! 🔥 Here is your Official TH3EE Loyalty Member Pass (${stampLabel} Badges Collected)!`;
+
+      const whatsappMessage = [
+        headline,
+        '',
+        `Collect ${totalRequired} badges to unlock a FREE 240 GSM Heavyweight Cult Tee. Plus, we have live drop offers & FREE delivery on orders ₹1,499+ waiting for you!`,
+        '',
+        `Shop your next drop now: https://th3ee.in/shop`,
+        `Your Official Member Pass: ${passShareLink}`
+      ].join('\n');
+
+      const emailSubject =
+        deltaAdded > 0
+          ? `You Earned a TH3EE Official Loyalty Badge (${stampLabel}) — Shop Again for Your Free Gift!`
+          : `Your TH3EE Official Loyalty Member Pass (${stampLabel}) — Live Offers Inside!`;
+
+      const emailBody = [
+        `Dear ${fullName},`,
+        '',
+        `Thank you for being part of the TH3EE Official Cult!`,
+        '',
+        `LOYALTY BADGE UPDATE`,
+        ...(deltaAdded > 0 ? [`• Badges Earned: +${deltaAdded} Official Stamp${deltaAdded > 1 ? 's' : ''}`] : []),
+        `• Current Progress: ${stampLabel} Stamps (Member ID: TH3EE-${memberCode})`,
+        remaining === 0
+          ? `• Reward Status: UNLOCKED — Your FREE GIFT (Complimentary 240 GSM Cult Tee) is ready to claim!`
+          : `• Next Milestone: Earn ${remaining} more badge${remaining === 1 ? '' : 's'} on your next orders to receive a FREE GIFT (Complimentary 240 GSM Heavyweight Cult Tee).`,
+        '',
+        `YOUR OFFICIAL MEMBER PASS`,
+        `View your Official Member Pass Card:`,
+        passShareLink,
+        '',
+        `LIVE OFFERS FOR YOUR NEXT SHOP`,
+        `• Active drop offers waiting on the store`,
+        `• FREE Delivery on all orders of ₹1,499 or above`,
+        `• Shop the next drop here: https://th3ee.in/shop`,
+        '',
+        `Warm regards,`,
+        `Team TH3EE`,
+        `Official Support: support@th3ee.in | https://th3ee.in`
+      ].join('\n');
+
+      setLastAwardShare({
+        customerName: fullName,
+        email: targetCust.email || '',
+        phone: waPhone,
+        memberCode,
+        stampsCount: updatedStamps,
+        passImageUrl,
+        whatsappMessage,
+        emailSubject,
+        emailBody
+      });
+    } finally {
+      setPreparingShare(false);
+    }
+  };
 
   // Search filter
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -178,101 +293,7 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
     if (result.success) {
       showNotification(`Successfully adjusted ${manualDelta > 0 ? `+${manualDelta}` : manualDelta} stamps.`);
       if (manualDelta > 0) {
-        const targetCust = customers.find((c) => c.id === selectedCustomerId);
-        const fullName = targetCust?.full_name || 'Cult Member';
-        const firstName = fullName.split(' ')[0];
-        const cleanPhone = String(targetCust?.phone || '').replace(/\D/g, '');
-        const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
-        const existingActiveForCust = stamps.filter(
-          (s) => s.customer_id === selectedCustomerId && s.status === 'active'
-        ).length;
-        const totalRequired = settings.stampsPerReward || 7;
-        const updatedStamps = Math.min(totalRequired, existingActiveForCust + manualDelta);
-        const remaining = Math.max(0, totalRequired - updatedStamps);
-        const memberCode = selectedCustomerId.slice(-6).toUpperCase();
-        const dateStr = new Date().toLocaleDateString('en-GB', {
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric'
-        }).toUpperCase();
-        const verifyUrl = `https://th3ee.in/verify-pass?member=${encodeURIComponent(memberCode)}`;
-
-        // Automatically render & upload the customer's updated Member Pass image so it links directly in WhatsApp & Gmail
-        let passImageUrl = verifyUrl;
-        let passShareLink = verifyUrl;
-        const stampLabel = `${updatedStamps.toString().padStart(2, '0')}/${totalRequired.toString().padStart(2, '0')}`;
-        try {
-          const passAsset = await renderPassBadgeBlob({
-            memberName: fullName,
-            memberEmail: targetCust?.email || '',
-            memberCode,
-            stampsCount: updatedStamps,
-            totalStamps: totalRequired,
-            dateStr,
-            verificationUrl: verifyUrl
-          });
-          if (passAsset) {
-            const passFile = new File([passAsset.blob], passAsset.filename, { type: 'image/png' });
-            const uploaded = await uploadService.uploadImage(passFile, 'passes');
-            if (uploaded?.url) {
-              passImageUrl = uploaded.url;
-              const imgPath = uploaded.key || uploaded.url;
-              passShareLink = `https://th3ee.in/pass-card?img=${encodeURIComponent(imgPath)}&member=${encodeURIComponent(memberCode)}&stamps=${encodeURIComponent(stampLabel)}`;
-            }
-          }
-        } catch (imgErr) {
-          console.warn('Auto pass image upload note:', imgErr);
-        }
-
-        // 1. Dedicated WhatsApp Message Format (exact preferred copy + th3ee.in/pass-card OG preview link)
-        const whatsappMessage = [
-          `Hey ${firstName}! 🔥 You just earned +${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''} (${manualReason.trim()})!`,
-          '',
-          `Collect 7 badges to unlock a FREE 240 GSM Heavyweight Cult Tee. Plus, we have live drop offers & FREE delivery on orders ₹1,499+ waiting for you!`,
-          '',
-          `Shop your next drop now: https://th3ee.in/shop`,
-          `Your Official Member Pass: ${passShareLink}`
-        ].join('\n');
-
-        // 2. Dedicated Gmail / Email Format
-        const emailSubject = `You Earned a TH3EE Official Loyalty Badge (${stampLabel}) — Shop Again for Your Free Gift!`;
-        const emailBody = [
-          `Dear ${fullName},`,
-          '',
-          `Thank you for being part of the TH3EE Official Cult!`,
-          '',
-          `LOYALTY BADGE UPDATE`,
-          `• Badges Earned: +${manualDelta} Official Stamp${manualDelta > 1 ? 's' : ''}`,
-          `• Current Progress: ${stampLabel} Stamps (Member ID: TH3EE-${memberCode})`,
-          remaining === 0
-            ? `• Reward Status: UNLOCKED — Your FREE GIFT (Complimentary 240 GSM Cult Tee) is ready to claim!`
-            : `• Next Milestone: Earn ${remaining} more badge${remaining === 1 ? '' : 's'} on your next orders to receive a FREE GIFT (Complimentary 240 GSM Heavyweight Cult Tee).`,
-          '',
-          `YOUR OFFICIAL MEMBER PASS`,
-          `View / Download your updated Member Pass Card Image:`,
-          passImageUrl,
-          '',
-          `LIVE OFFERS FOR YOUR NEXT SHOP`,
-          `• Active drop offers waiting on the store`,
-          `• FREE Delivery on all orders of ₹1,499 or above`,
-          `• Shop the next drop here: https://th3ee.in/shop`,
-          '',
-          `Warm regards,`,
-          `Team TH3EE`,
-          `Official Support: support@th3ee.in | https://th3ee.in`
-        ].join('\n');
-
-        setLastAwardShare({
-          customerName: fullName,
-          email: targetCust?.email || '',
-          phone: waPhone,
-          memberCode,
-          stampsCount: updatedStamps,
-          passImageUrl,
-          whatsappMessage,
-          emailSubject,
-          emailBody
-        });
+        await prepareLoyaltyShareForCustomer(selectedCustomerId, manualDelta, manualReason.trim());
       }
       setManualReason('');
       loadData();
@@ -633,6 +654,14 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                disabled={preparingShare || !selectedCustomerId}
+                onClick={() => prepareLoyaltyShareForCustomer(selectedCustomerId, 0, '')}
+                className="w-full mt-2 py-2 bg-neutral-900 hover:bg-neutral-800 text-white text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {preparingShare ? 'Generating Member Pass...' : 'Share Member Pass Only (Without Adjusting Stamps)'}
+              </button>
             </div>
 
             <div className="space-y-1">
