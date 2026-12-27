@@ -633,7 +633,7 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
               >
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.full_name || 'Customer'} — {c.email}
+                    {c.full_name || 'Customer'} — {c.email}{c.phone ? ` (${c.phone})` : ''}
                   </option>
                 ))}
               </select>
@@ -707,42 +707,105 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
                 </button>
               </div>
 
-              {/* Direct Linked Pass Image */}
-              <div className="p-2.5 bg-white border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                <span className="font-mono text-neutral-700 truncate max-w-full sm:max-w-md">
-                  Pass Image Linked: <a href={lastAwardShare.passImageUrl} target="_blank" rel="noopener noreferrer" className="text-[#E51E2B] underline font-bold">{lastAwardShare.passImageUrl}</a>
-                </span>
-                <button
-                  type="button"
-                  disabled={downloadingPassImg}
-                  onClick={async () => {
-                    try {
-                      setDownloadingPassImg(true);
-                      const dateStr = new Date().toLocaleDateString('en-GB', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric'
-                      }).toUpperCase();
-                      await downloadPassBadge({
-                        memberName: lastAwardShare.customerName,
-                        memberEmail: lastAwardShare.email,
-                        memberCode: lastAwardShare.memberCode,
-                        stampsCount: lastAwardShare.stampsCount,
-                        totalStamps: settings.stampsPerReward || 7,
-                        dateStr,
-                        verificationUrl: `https://th3ee.in/verify-pass?member=${encodeURIComponent(lastAwardShare.memberCode)}`
-                      });
-                      showNotification('Member Pass image downloaded.');
-                    } catch {
-                      showNotification({ type: 'error', message: 'Failed to generate Member Pass image.' });
-                    } finally {
-                      setDownloadingPassImg(false);
-                    }
-                  }}
-                  className="px-2.5 py-1 bg-neutral-900 hover:bg-[#E51E2B] text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  {downloadingPassImg ? 'Saving...' : 'Download PNG'}
-                </button>
+              {/* Editable Delivery Contact Routing (pre-filled from customer order/profile) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-neutral-700 block mb-1">
+                    Delivery WhatsApp Number
+                  </label>
+                  <input
+                    type="tel"
+                    value={lastAwardShare.phone}
+                    onChange={(e) => setLastAwardShare({ ...lastAwardShare, phone: e.target.value })}
+                    placeholder="e.g. 919876543210"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-emerald-300 bg-white focus:border-neutral-900 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-neutral-700 block mb-1">
+                    Customer Email
+                  </label>
+                  <input
+                    type="email"
+                    value={lastAwardShare.email}
+                    onChange={(e) => setLastAwardShare({ ...lastAwardShare, email: e.target.value })}
+                    placeholder="customer@example.com"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-blue-200 bg-white focus:border-neutral-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Bound Membership Card Preview & Actions */}
+              <div className="p-3 bg-white border border-emerald-200 flex flex-col sm:flex-row items-center gap-3">
+                {lastAwardShare.passImageUrl.endsWith('.png') && (
+                  <img
+                    src={lastAwardShare.passImageUrl}
+                    alt="Official Member Pass"
+                    className="w-24 h-auto rounded-lg border border-neutral-200 shadow-xs shrink-0"
+                  />
+                )}
+                <div className="flex-1 min-w-0 space-y-2 w-full">
+                  <div className="text-[10px] font-mono text-neutral-700 break-all">
+                    <strong>Bound Card Image URL:</strong>{' '}
+                    <a href={lastAwardShare.passImageUrl} target="_blank" rel="noopener noreferrer" className="text-[#E51E2B] underline font-bold">
+                      {lastAwardShare.passImageUrl}
+                    </a>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={downloadingPassImg}
+                      onClick={async () => {
+                        try {
+                          setDownloadingPassImg(true);
+                          const dateStr = new Date().toLocaleDateString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric'
+                          }).toUpperCase();
+                          const asset = await renderPassBadgeBlob({
+                            memberName: lastAwardShare.customerName,
+                            memberEmail: lastAwardShare.email,
+                            memberCode: lastAwardShare.memberCode,
+                            stampsCount: lastAwardShare.stampsCount,
+                            totalStamps: settings.stampsPerReward || 7,
+                            dateStr,
+                            verificationUrl: `https://th3ee.in/verify-pass?member=${encodeURIComponent(lastAwardShare.memberCode)}`
+                          });
+                          if (asset && typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
+                            const file = new File([asset.blob], asset.filename, { type: 'image/png' });
+                            if (navigator.canShare({ files: [file] })) {
+                              await navigator.share({
+                                title: 'TH3EE Official Loyalty Member Pass',
+                                text: lastAwardShare.whatsappMessage,
+                                files: [file]
+                              });
+                              showNotification('Shared Membership Card image + message!');
+                              return;
+                            }
+                          }
+                          await downloadPassBadge({
+                            memberName: lastAwardShare.customerName,
+                            memberEmail: lastAwardShare.email,
+                            memberCode: lastAwardShare.memberCode,
+                            stampsCount: lastAwardShare.stampsCount,
+                            totalStamps: settings.stampsPerReward || 7,
+                            dateStr,
+                            verificationUrl: `https://th3ee.in/verify-pass?member=${encodeURIComponent(lastAwardShare.memberCode)}`
+                          });
+                          showNotification('Member Pass image downloaded.');
+                        } catch {
+                          showNotification({ type: 'error', message: 'Failed to generate Member Pass image.' });
+                        } finally {
+                          setDownloadingPassImg(false);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 bg-neutral-900 hover:bg-[#E51E2B] text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {downloadingPassImg ? 'Preparing Card...' : 'Share / Download Card PNG'}
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Separate WhatsApp & Gmail Formats */}
@@ -767,14 +830,24 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
                   <pre className="text-[11px] font-sans whitespace-pre-wrap bg-neutral-50 p-2.5 border border-neutral-200 text-neutral-800 flex-1">
                     {lastAwardShare.whatsappMessage}
                   </pre>
-                  <a
-                    href={`https://wa.me/${lastAwardShare.phone}?text=${encodeURIComponent(lastAwardShare.whatsappMessage)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full py-2 bg-[#25D366] hover:bg-[#1ebe5d] text-white text-[10px] font-black uppercase tracking-wider text-center transition-colors block"
-                  >
-                    Send Directly to WhatsApp ({lastAwardShare.phone ? `+${lastAwardShare.phone}` : 'Select Contact'}) →
-                  </a>
+                  {(() => {
+                    const digits = String(lastAwardShare.phone || '').replace(/\D/g, '');
+                    const targetWa = digits.length === 10 ? `91${digits}` : digits;
+                    return (
+                      <a
+                        href={
+                          targetWa
+                            ? `https://api.whatsapp.com/send?phone=${targetWa}&text=${encodeURIComponent(lastAwardShare.whatsappMessage)}`
+                            : `https://api.whatsapp.com/send?text=${encodeURIComponent(lastAwardShare.whatsappMessage)}`
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2 bg-[#25D366] hover:bg-[#1ebe5d] text-white text-[10px] font-black uppercase tracking-wider text-center transition-colors block"
+                      >
+                        {targetWa ? `Send Directly to +${targetWa} on WhatsApp →` : 'Enter WhatsApp Number Above to Send →'}
+                      </a>
+                    );
+                  })()}
                 </div>
 
                 {/* 2. Gmail / Email Box */}
