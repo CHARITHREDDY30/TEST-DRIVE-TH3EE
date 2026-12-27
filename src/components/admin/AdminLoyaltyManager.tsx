@@ -200,7 +200,7 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
         // Automatically render & upload the customer's updated Member Pass image so it links directly in WhatsApp & Gmail
         let passImageUrl = verifyUrl;
         let passShareLink = verifyUrl;
-        const stampLabel = `${updatedStamps.toString().padStart(2, '0')}/0${totalRequired}`;
+        const stampLabel = `${updatedStamps.toString().padStart(2, '0')}/${totalRequired.toString().padStart(2, '0')}`;
         try {
           const passAsset = await renderPassBadgeBlob({
             memberName: fullName,

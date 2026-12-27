@@ -88,7 +88,7 @@
   "rewrites": [
     {
       "source": "/pass-card",
-      "destination": "https://hrypzwhseostkwgvsrrv.supabase.co/functions/v1/social-preview?type=pass"
+      "destination": "/api/pass-card"
     },
     {
       "source": "/(.*)",
