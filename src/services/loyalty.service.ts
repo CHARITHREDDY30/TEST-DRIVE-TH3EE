@@ -357,15 +357,51 @@ export const loyaltyService = {
   /**
    * Lists customer records for admin loyalty selector.
    */
-  async adminGetAllCustomers(): Promise<Array<{ id: string; email: string; full_name: string }>> {
+  async adminGetAllCustomers(): Promise<Array<{ id: string; email: string; full_name: string; phone?: string }>> {
     if (!isInsForgeConfigured()) return [];
     try {
-      const { data, error } = await insforge.database
-        .from('customers')
-        .select('id, email, full_name')
-        .order('created_at', { ascending: false });
-      if (!error && Array.isArray(data)) {
-        return data;
+      const [custRes, ordersRes] = await Promise.all([
+        insforge.database
+          .from('customers')
+          .select('id, email, full_name, phone')
+          .order('created_at', { ascending: false }),
+        insforge.database
+          .from('orders')
+          .select('customer_id, customer_email, customer_phone, shipping_address, created_at')
+          .order('created_at', { ascending: false })
+          .limit(500)
+      ]);
+
+      const phoneByCustomerId = new Map<string, string>();
+      const phoneByEmail = new Map<string, string>();
+      if (!ordersRes.error && Array.isArray(ordersRes.data)) {
+        for (const ord of ordersRes.data as any[]) {
+          const orderPhone = String(ord?.shipping_address?.phone || ord?.customer_phone || '').trim();
+          if (!orderPhone) continue;
+          if (ord.customer_id && !phoneByCustomerId.has(ord.customer_id)) {
+            phoneByCustomerId.set(ord.customer_id, orderPhone);
+          }
+          const ordEmail = String(ord.customer_email || '').trim().toLowerCase();
+          if (ordEmail && !phoneByEmail.has(ordEmail)) {
+            phoneByEmail.set(ordEmail, orderPhone);
+          }
+        }
+      }
+
+      if (!custRes.error && Array.isArray(custRes.data)) {
+        return (custRes.data as any[]).map((c) => {
+          const cleanEmail = String(c.email || '').trim().toLowerCase();
+          const resolvedPhone =
+            phoneByCustomerId.get(c.id) ||
+            (cleanEmail ? phoneByEmail.get(cleanEmail) : '') ||
+            String(c.phone || '').trim();
+          return {
+            id: c.id,
+            email: c.email || '',
+            full_name: c.full_name || '',
+            phone: resolvedPhone
+          };
+        });
       }
     } catch {
       // ignore

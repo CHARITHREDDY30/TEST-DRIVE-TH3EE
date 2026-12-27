@@ -4,7 +4,8 @@ import {
   type LoyaltySettings,
   DEFAULT_LOYALTY_SETTINGS
 } from '../../services/loyalty.service';
-import { downloadPassBadge } from '../common/PassQRCodes';
+import { downloadPassBadge, renderPassBadgeBlob } from '../common/PassQRCodes';
+import { uploadService } from '../../services/upload.service';
 import type { AuthUser } from '../../types/auth';
 
 interface AdminLoyaltyManagerProps {
@@ -99,7 +100,10 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
     phone: string;
     memberCode: string;
     stampsCount: number;
-    message: string;
+    passImageUrl: string;
+    whatsappMessage: string;
+    emailSubject: string;
+    emailBody: string;
   } | null>(null);
   const [downloadingPassImg, setDownloadingPassImg] = useState(false);
 
@@ -175,29 +179,103 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
       showNotification(`Successfully adjusted ${manualDelta > 0 ? `+${manualDelta}` : manualDelta} stamps.`);
       if (manualDelta > 0) {
         const targetCust = customers.find((c) => c.id === selectedCustomerId);
-        const firstName = (targetCust?.full_name || 'Cult Member').split(' ')[0];
+        const fullName = targetCust?.full_name || 'Cult Member';
+        const firstName = fullName.split(' ')[0];
         const cleanPhone = String(targetCust?.phone || '').replace(/\D/g, '');
         const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
         const existingActiveForCust = stamps.filter(
           (s) => s.customer_id === selectedCustomerId && s.status === 'active'
         ).length;
-        const updatedStamps = Math.min(settings.stampsPerReward || 7, existingActiveForCust + manualDelta);
-        const remaining = Math.max(0, (settings.stampsPerReward || 7) - updatedStamps);
+        const totalRequired = settings.stampsPerReward || 7;
+        const updatedStamps = Math.min(totalRequired, existingActiveForCust + manualDelta);
+        const remaining = Math.max(0, totalRequired - updatedStamps);
         const memberCode = selectedCustomerId.slice(-6).toUpperCase();
+        const dateStr = new Date().toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric'
+        }).toUpperCase();
+        const verifyUrl = `https://th3ee.in/verify-pass?member=${encodeURIComponent(memberCode)}`;
 
-        const msg = `Hey ${firstName}! 🔥 Great news from TH3EE!\n\nYou just earned +${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''} (${updatedStamps.toString().padStart(2, '0')}/07 stamps collected)!\n\n${
+        // Automatically render & upload the customer's updated Member Pass image so it links directly in WhatsApp & Gmail
+        let passImageUrl = verifyUrl;
+        try {
+          const passAsset = await renderPassBadgeBlob({
+            memberName: fullName,
+            memberEmail: targetCust?.email || '',
+            memberCode,
+            stampsCount: updatedStamps,
+            totalStamps: totalRequired,
+            dateStr,
+            verificationUrl: verifyUrl
+          });
+          if (passAsset) {
+            const passFile = new File([passAsset.blob], passAsset.filename, { type: 'image/png' });
+            const uploaded = await uploadService.uploadImage(passFile, 'passes');
+            if (uploaded?.url) {
+              passImageUrl = uploaded.url;
+            }
+          }
+        } catch (imgErr) {
+          console.warn('Auto pass image upload note:', imgErr);
+        }
+
+        const stampLabel = `${updatedStamps.toString().padStart(2, '0')}/0${totalRequired}`;
+
+        // 1. Dedicated WhatsApp Message Format
+        const whatsappMessage = [
+          `Hey *${firstName}*! 🔥`,
+          `You just earned *+${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''}*! (*${stampLabel} Stamps*)`,
+          '',
           remaining === 0
-            ? 'Your FREE GIFT (Complimentary 240 GSM Heavyweight Cult Tee) is now UNLOCKED! Claim it on your Member Pass or shop again to keep the streak alive.'
-            : `Shop again to earn ${remaining} more badge${remaining === 1 ? '' : 's'} and receive a FREE GIFT (Complimentary 240 GSM Cult Tee)! Plus, live drop offers & FREE delivery on orders ₹1,499+ are waiting for you.`
-        }\n\nShop your next drop now: https://th3ee.in/shop\nMember Pass: https://th3ee.in/account`;
+            ? `🎉 *FREE GIFT UNLOCKED:* Your complimentary 240 GSM Cult Tee is ready! Claim it on your Member Pass now.`
+            : `🎁 *Shop again* to earn *${remaining} more badge${remaining === 1 ? '' : 's'}* and receive a *FREE GIFT* (Complimentary 240 GSM Heavyweight Cult Tee)!`,
+          `✨ Plus, active drop offers & *FREE Delivery* on orders ₹1,499+ are live right now.`,
+          '',
+          `🎫 *Your Official Member Pass Image:*`,
+          passImageUrl,
+          '',
+          `🛒 *Shop Next Drop:* https://th3ee.in/shop`
+        ].join('\n');
+
+        // 2. Dedicated Gmail / Email Format
+        const emailSubject = `You Earned a TH3EE Official Loyalty Badge (${stampLabel}) — Shop Again for Your Free Gift!`;
+        const emailBody = [
+          `Dear ${fullName},`,
+          '',
+          `Thank you for being part of the TH3EE Official Cult!`,
+          '',
+          `LOYALTY BADGE UPDATE`,
+          `• Badges Earned: +${manualDelta} Official Stamp${manualDelta > 1 ? 's' : ''}`,
+          `• Current Progress: ${stampLabel} Stamps (Member ID: TH3EE-${memberCode})`,
+          remaining === 0
+            ? `• Reward Status: UNLOCKED — Your FREE GIFT (Complimentary 240 GSM Cult Tee) is ready to claim!`
+            : `• Next Milestone: Earn ${remaining} more badge${remaining === 1 ? '' : 's'} on your next orders to receive a FREE GIFT (Complimentary 240 GSM Heavyweight Cult Tee).`,
+          '',
+          `YOUR OFFICIAL MEMBER PASS`,
+          `View / Download your updated Member Pass Card Image:`,
+          passImageUrl,
+          '',
+          `LIVE OFFERS FOR YOUR NEXT SHOP`,
+          `• Active drop offers waiting on the store`,
+          `• FREE Delivery on all orders of ₹1,499 or above`,
+          `• Shop the next drop here: https://th3ee.in/shop`,
+          '',
+          `Warm regards,`,
+          `Team TH3EE`,
+          `Official Support: support@th3ee.in | https://th3ee.in`
+        ].join('\n');
 
         setLastAwardShare({
-          customerName: targetCust?.full_name || targetCust?.email || 'Customer',
+          customerName: fullName,
           email: targetCust?.email || '',
           phone: waPhone,
           memberCode,
           stampsCount: updatedStamps,
-          message: msg
+          passImageUrl,
+          whatsappMessage,
+          emailSubject,
+          emailBody
         });
       }
       setManualReason('');
@@ -610,23 +688,30 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
           </form>
 
           {lastAwardShare && (
-            <div className="p-4 bg-emerald-50 border border-emerald-200 space-y-2.5 mt-4">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800">
-                  Share Enthusiastic Loyalty Message &amp; Offer with {lastAwardShare.customerName}
-                </span>
+            <div className="p-4 bg-emerald-50 border border-emerald-200 space-y-4 mt-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">
+                    Ready to Send to {lastAwardShare.customerName}
+                  </span>
+                  <span className="text-[10px] font-mono text-neutral-600 block">
+                    Delivery WhatsApp: {lastAwardShare.phone ? `+${lastAwardShare.phone}` : 'Not on file'} • Email: {lastAwardShare.email || 'Not on file'}
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setLastAwardShare(null)}
-                  className="text-[10px] font-bold text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                  className="text-[10px] font-bold text-neutral-500 hover:text-neutral-900 cursor-pointer self-start sm:self-auto"
                 >
                   Dismiss
                 </button>
               </div>
-              <pre className="text-[11px] font-sans whitespace-pre-wrap bg-white p-2.5 border border-emerald-200 text-neutral-800">
-                {lastAwardShare.message}
-              </pre>
-              <div className="flex flex-wrap gap-2">
+
+              {/* Direct Linked Pass Image */}
+              <div className="p-2.5 bg-white border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <span className="font-mono text-neutral-700 truncate max-w-full sm:max-w-md">
+                  Pass Image Linked: <a href={lastAwardShare.passImageUrl} target="_blank" rel="noopener noreferrer" className="text-[#E51E2B] underline font-bold">{lastAwardShare.passImageUrl}</a>
+                </span>
                 <button
                   type="button"
                   disabled={downloadingPassImg}
@@ -647,43 +732,83 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
                         dateStr,
                         verificationUrl: `https://th3ee.in/verify-pass?member=${encodeURIComponent(lastAwardShare.memberCode)}`
                       });
-                      showNotification('Member Pass image downloaded — attach it in WhatsApp or Gmail!');
+                      showNotification('Member Pass image downloaded.');
                     } catch {
                       showNotification({ type: 'error', message: 'Failed to generate Member Pass image.' });
                     } finally {
                       setDownloadingPassImg(false);
                     }
                   }}
-                  className="px-3 py-1.5 bg-[#E51E2B] hover:bg-red-700 text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-2.5 py-1 bg-neutral-900 hover:bg-[#E51E2B] text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  {downloadingPassImg ? 'Generating Pass...' : 'Download Member Pass Image'}
+                  {downloadingPassImg ? 'Saving...' : 'Download PNG'}
                 </button>
-                <a
-                  href={`https://wa.me/${lastAwardShare.phone}?text=${encodeURIComponent(lastAwardShare.message)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 bg-[#25D366] hover:bg-[#1ebe5d] text-white text-[10px] font-black uppercase tracking-wider transition-colors"
-                >
-                  Share via WhatsApp →
-                </a>
-                <a
-                  href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(lastAwardShare.email)}&su=${encodeURIComponent('You Earned a TH3EE Loyalty Badge! Shop Again for Your Free Gift 🎁')}&body=${encodeURIComponent(lastAwardShare.message)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black uppercase tracking-wider transition-colors"
-                >
-                  Share via Gmail →
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(lastAwardShare.message);
-                    showNotification('Loyalty offer message copied to clipboard!');
-                  }}
-                  className="px-3 py-1.5 bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer"
-                >
-                  Copy Message
-                </button>
+              </div>
+
+              {/* Separate WhatsApp & Gmail Formats */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {/* 1. WhatsApp Box */}
+                <div className="bg-white border border-emerald-200 p-3 space-y-2 flex flex-col">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[#128C7E]">
+                      WhatsApp Message Format
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(lastAwardShare.whatsappMessage);
+                        showNotification('WhatsApp message copied!');
+                      }}
+                      className="text-[10px] font-bold text-neutral-600 hover:text-black underline cursor-pointer"
+                    >
+                      Copy Text
+                    </button>
+                  </div>
+                  <pre className="text-[11px] font-sans whitespace-pre-wrap bg-neutral-50 p-2.5 border border-neutral-200 text-neutral-800 flex-1">
+                    {lastAwardShare.whatsappMessage}
+                  </pre>
+                  <a
+                    href={`https://wa.me/${lastAwardShare.phone}?text=${encodeURIComponent(lastAwardShare.whatsappMessage)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2 bg-[#25D366] hover:bg-[#1ebe5d] text-white text-[10px] font-black uppercase tracking-wider text-center transition-colors block"
+                  >
+                    Send Directly to WhatsApp ({lastAwardShare.phone ? `+${lastAwardShare.phone}` : 'Select Contact'}) →
+                  </a>
+                </div>
+
+                {/* 2. Gmail / Email Box */}
+                <div className="bg-white border border-blue-200 p-3 space-y-2 flex flex-col">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-blue-700">
+                      Gmail / Email Format
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(`Subject: ${lastAwardShare.emailSubject}\n\n${lastAwardShare.emailBody}`);
+                        showNotification('Email subject & body copied!');
+                      }}
+                      className="text-[10px] font-bold text-neutral-600 hover:text-black underline cursor-pointer"
+                    >
+                      Copy Email
+                    </button>
+                  </div>
+                  <div className="text-[10px] font-mono bg-blue-50/60 px-2 py-1 border border-blue-100 text-blue-900 truncate">
+                    <strong>Subject:</strong> {lastAwardShare.emailSubject}
+                  </div>
+                  <pre className="text-[11px] font-sans whitespace-pre-wrap bg-neutral-50 p-2.5 border border-neutral-200 text-neutral-800 flex-1">
+                    {lastAwardShare.emailBody}
+                  </pre>
+                  <a
+                    href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(lastAwardShare.email)}&su=${encodeURIComponent(lastAwardShare.emailSubject)}&body=${encodeURIComponent(lastAwardShare.emailBody)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black uppercase tracking-wider text-center transition-colors block"
+                  >
+                    Send Directly via Gmail ({lastAwardShare.email || 'Enter Email'}) →
+                  </a>
+                </div>
               </div>
             </div>
           )}

@@ -143,7 +143,9 @@ export interface DownloadPassBadgeOptions {
  * Generates an authentic, luxury digital Boarding Pass PNG matching the TH3EE theme
  * containing the scannable QR Code, member details, stamps, and explicit date.
  */
-export async function downloadPassBadge(opts: DownloadPassBadgeOptions): Promise<void> {
+export async function renderPassBadgeBlob(
+  opts: DownloadPassBadgeOptions
+): Promise<{ blob: Blob; filename: string } | null> {
   if (typeof window === 'undefined') return;
 
   const width = 720;
@@ -465,21 +467,28 @@ export async function downloadPassBadge(opts: DownloadPassBadgeOptions): Promise
   ctx.font = '600 12px monospace';
   ctx.fillText('TH3EE™ CLOTHING CO. // OFFICIAL CULT PASS', width / 2, height - 32);
 
-  // Convert to image download
+  // Convert to image blob
   const cleanDate = (opts.dateStr || 'DATE').replace(/[^a-zA-Z0-9-]/g, '-');
   const filename = `TH3EE-BOARDING-PASS-${cleanCode}-${cleanDate}.png`;
 
-  canvas.toBlob((blob) => {
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, 'image/png');
+  const blob = await new Promise<Blob | null>((resolve) => {
+    canvas.toBlob((b) => resolve(b), 'image/png');
+  });
+  if (!blob) return null;
+  return { blob, filename };
+}
+
+export async function downloadPassBadge(opts: DownloadPassBadgeOptions): Promise<void> {
+  const result = await renderPassBadgeBlob(opts);
+  if (!result) return;
+  const url = URL.createObjectURL(result.blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = result.filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 
