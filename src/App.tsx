@@ -64,6 +64,7 @@ import { CustomerAuthModal, CustomerAuthPortal, type AuthMode } from './componen
 import { CustomerAccountView } from './components/auth/CustomerAccountView';
 import { ProductReviewsSection } from './components/reviews/ProductReviewsSection';
 import { SmoothImage } from './components/common/SmoothImage';
+import { LegalPoliciesModal, type LegalTab } from './components/legal/LegalPoliciesModal';
 import { BagView } from './components/bag/BagView';
 import { CheckoutView } from './components/checkout/CheckoutView';
 import { PaymentConfirmationReceipt } from './components/checkout/PaymentConfirmationReceipt';
@@ -4536,6 +4537,8 @@ function StoreFooter({
   navigate: (path: string) => void; 
   onSecretClick: () => void; 
 }) {
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab | null>(null);
+
   if (!isHomePage) {
     return (
       <footer className="bg-white border-t border-neutral-200 py-4 px-4 sm:px-6 lg:px-8 text-neutral-600 font-mono text-xs w-full">
@@ -4656,12 +4659,20 @@ function StoreFooter({
             © {new Date().getFullYear()} TH3EE ({storeBrand.domain}). ALL RIGHTS RESERVED.
           </div>
           <div className="flex flex-wrap items-center justify-center space-x-2 sm:space-x-4 font-semibold text-[9px] sm:text-[10px] tracking-wider uppercase text-neutral-400">
-            <span className="hover:text-black cursor-pointer">TERMS OF SERVICE</span>
+            <button type="button" onClick={() => setLegalModalTab('terms')} className="hover:text-black cursor-pointer uppercase">TERMS OF SERVICE</button>
             <span>•</span>
-            <span className="hover:text-black cursor-pointer">PRIVACY POLICY</span>
+            <button type="button" onClick={() => setLegalModalTab('privacy')} className="hover:text-black cursor-pointer uppercase">PRIVACY POLICY</button>
+            <span>•</span>
+            <button type="button" onClick={() => setLegalModalTab('copyright')} className="hover:text-[#E51E2B] cursor-pointer uppercase">COPYRIGHT &amp; ANTI-CLONE</button>
           </div>
         </div>
       </div>
+
+      <LegalPoliciesModal
+        isOpen={legalModalTab !== null}
+        initialTab={legalModalTab || 'privacy'}
+        onClose={() => setLegalModalTab(null)}
+      />
     </footer>
   );
 }

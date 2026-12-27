@@ -530,6 +530,44 @@ export const LoyaltyClubCard: React.FC<LoyaltyClubCardProps> = ({
     }
   };
 
+  // Enthusiastic Loyal Badge Share Handler (with active offers & Shop Next CTA)
+  const handleShareLoyaltyBadge = async () => {
+    const remaining = Math.max(0, TOTAL_STAMPS - activeCount);
+    const milestoneLine = isRewardUnlocked
+      ? `I just unlocked my FREE 240 GSM Heavyweight Cult Tee at TH3EE (${activeCount}/7 stamps)!`
+      : `I just earned a new TH3EE Cult Loyalty Badge (${activeCount}/7 stamps) — only ${remaining} more drop${remaining === 1 ? '' : 's'} to unlock a FREE 240 GSM Cult Tee!`;
+    const shareText = `${milestoneLine}\n\nPlus, TH3EE has active drop offers & FREE delivery on orders ₹1,499+!\nShop the next drop here: https://th3ee.in/shop\nMember Code: ${memberCode}`;
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({
+          title: 'TH3EE Cult Loyalty Badge & Drop Offer',
+          text: shareText,
+          url: 'https://th3ee.in/shop'
+        });
+        showNotification?.({ type: 'success', message: 'Loyalty badge & offer shared!' });
+        return;
+      }
+    } catch {
+      // Fall back to clipboard + WhatsApp below if native share is cancelled/unavailable
+    }
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(shareText);
+      }
+      showNotification?.({
+        type: 'success',
+        message: 'Loyal badge message & offer link copied! Opening WhatsApp to share.'
+      });
+      if (typeof window !== 'undefined') {
+        window.open(`https://wa.me/?text=${encodeURIComponent(shareText)}`, '_blank', 'noopener,noreferrer');
+      }
+    } catch {
+      showNotification?.({ type: 'info', message: shareText });
+    }
+  };
+
   // Map 7 slots
   const slots = useMemo(() => {
     return Array.from({ length: TOTAL_STAMPS }, (_, idx) => {
@@ -559,28 +597,51 @@ export const LoyaltyClubCard: React.FC<LoyaltyClubCardProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -16, scale: 0.98 }}
             transition={{ duration: 0.35, ease: 'easeOut' }}
-            className="p-4 bg-[#141415] border-l-4 border-[#E51E2B] text-white shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 rounded-lg"
+            className="p-4 sm:p-5 bg-[#141415] border-l-4 border-[#E51E2B] text-white shadow-xl flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 rounded-xl"
           >
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full bg-[#E51E2B] text-white flex items-center justify-center font-black shrink-0 text-xs">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full bg-[#E51E2B] text-white flex items-center justify-center font-black shrink-0 text-sm shadow-md">
                 3
               </div>
-              <div>
+              <div className="space-y-1">
                 <span className="text-[10px] font-bold uppercase tracking-widest text-[#E51E2B] block">
-                  STAMP COLLECTED • DELIVERY CONFIRMED
+                  LOYALTY BADGE UNLOCKED • {activeCount}/07 STAMPS
                 </span>
-                <p className="text-xs font-medium text-neutral-200 mt-0.5">
-                  Order #{celebrationBanner.orderNumber} delivered. 1 official streetwear stamp added to your wallet pass.
+                <p className="text-xs sm:text-sm font-bold text-white">
+                  Order #{celebrationBanner.orderNumber} delivered! You&apos;re officially deeper in the TH3EE Cult.
+                </p>
+                <p className="text-[11px] text-neutral-300 font-sans leading-relaxed">
+                  {isRewardUnlocked
+                    ? 'Your FREE 240 GSM Cult Tee is unlocked! Plus, grab active drop offers & FREE delivery on orders ₹1,499+ on your next haul.'
+                    : `Only ${stampsRemaining} more stamp${stampsRemaining === 1 ? '' : 's'} to claim your FREE 240 GSM Cult Tee! Shop the next drop now and unlock exclusive offers + FREE delivery above ₹1,499.`}
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setCelebrationBanner(null)}
-              className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-[10px] font-bold uppercase tracking-wider text-white border border-neutral-700 transition-colors shrink-0 cursor-pointer rounded-xs"
-            >
-              Dismiss
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 w-full lg:w-auto">
+              {onExploreCatalog && (
+                <button
+                  type="button"
+                  onClick={onExploreCatalog}
+                  className="px-3.5 py-2 bg-[#E51E2B] hover:bg-red-700 text-[10px] font-black uppercase tracking-wider text-white transition-colors cursor-pointer rounded-md"
+                >
+                  Shop Next Drop →
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleShareLoyaltyBadge}
+                className="px-3.5 py-2 bg-white text-neutral-900 hover:bg-neutral-200 text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer rounded-md"
+              >
+                Share Badge &amp; Offer
+              </button>
+              <button
+                type="button"
+                onClick={() => setCelebrationBanner(null)}
+                className="px-3 py-2 bg-neutral-800 hover:bg-neutral-700 text-[10px] font-bold uppercase tracking-wider text-neutral-300 border border-neutral-700 transition-colors cursor-pointer rounded-md"
+              >
+                Dismiss
+              </button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -860,6 +921,25 @@ export const LoyaltyClubCard: React.FC<LoyaltyClubCardProps> = ({
                       <DownloadIcon className="w-3.5 h-3.5" />
                       <span>{isDownloading ? 'Saving...' : 'Download Pass QR'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleShareLoyaltyBadge}
+                      className="w-full py-2 px-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-black uppercase tracking-wider rounded-xl transition-colors cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
+                    >
+                      <AwardIcon className="w-3.5 h-3.5" />
+                      <span>Share Badge &amp; Offer</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {onExploreCatalog && (
+                      <button
+                        type="button"
+                        onClick={onExploreCatalog}
+                        className="w-full py-2 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black uppercase tracking-wider rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                      >
+                        <span>Shop Next Drop →</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setIsVerifyModalOpen(true)}

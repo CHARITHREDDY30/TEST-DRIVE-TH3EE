@@ -81,7 +81,7 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
   const [stamps, setStamps] = useState<any[]>([]);
   const [claims, setClaims] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
-  const [customers, setCustomers] = useState<Array<{ id: string; email: string; full_name: string }>>([]);
+  const [customers, setCustomers] = useState<Array<{ id: string; email: string; full_name: string; phone?: string }>>([]);
 
   // Settings state
   const [settings, setSettings] = useState<LoyaltySettings>(DEFAULT_LOYALTY_SETTINGS);
@@ -92,6 +92,11 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
   const [manualDelta, setManualDelta] = useState<number>(1);
   const [manualReason, setManualReason] = useState<string>('');
   const [adjusting, setAdjusting] = useState<boolean>(false);
+  const [lastAwardShare, setLastAwardShare] = useState<{
+    customerName: string;
+    phone: string;
+    message: string;
+  } | null>(null);
 
   // Search filter
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -163,6 +168,18 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
 
     if (result.success) {
       showNotification(`Successfully adjusted ${manualDelta > 0 ? `+${manualDelta}` : manualDelta} stamps.`);
+      if (manualDelta > 0) {
+        const targetCust = customers.find((c) => c.id === selectedCustomerId);
+        const firstName = (targetCust?.full_name || 'Cult Member').split(' ')[0];
+        const cleanPhone = String(targetCust?.phone || '').replace(/\D/g, '');
+        const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+        const msg = `Hey ${firstName}! 🔥 You just earned +${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''} (${manualReason.trim()})!\n\nCollect 7 badges to unlock a FREE 240 GSM Heavyweight Cult Tee. Plus, we have live drop offers & FREE delivery on orders ₹1,499+ waiting for you!\n\nShop your next drop now: https://th3ee.in/shop`;
+        setLastAwardShare({
+          customerName: targetCust?.full_name || targetCust?.email || 'Customer',
+          phone: waPhone,
+          message: msg
+        });
+      }
       setManualReason('');
       loadData();
     } else {
@@ -571,6 +588,46 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
               </button>
             </div>
           </form>
+
+          {lastAwardShare && (
+            <div className="p-4 bg-emerald-50 border border-emerald-200 space-y-2.5 mt-4">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800">
+                  Share Enthusiastic Loyalty Message &amp; Offer with {lastAwardShare.customerName}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLastAwardShare(null)}
+                  className="text-[10px] font-bold text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <pre className="text-[11px] font-sans whitespace-pre-wrap bg-white p-2.5 border border-emerald-200 text-neutral-800">
+                {lastAwardShare.message}
+              </pre>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={`https://wa.me/${lastAwardShare.phone}?text=${encodeURIComponent(lastAwardShare.message)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 bg-[#25D366] hover:bg-[#1ebe5d] text-white text-[10px] font-black uppercase tracking-wider transition-colors"
+                >
+                  Send via WhatsApp →
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(lastAwardShare.message);
+                    showNotification('Loyalty offer message copied to clipboard!');
+                  }}
+                  className="px-3 py-1.5 bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                >
+                  Copy Message
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
