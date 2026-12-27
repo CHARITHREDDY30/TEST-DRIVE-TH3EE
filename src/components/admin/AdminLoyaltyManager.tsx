@@ -4,6 +4,7 @@ import {
   type LoyaltySettings,
   DEFAULT_LOYALTY_SETTINGS
 } from '../../services/loyalty.service';
+import { downloadPassBadge } from '../common/PassQRCodes';
 import type { AuthUser } from '../../types/auth';
 
 interface AdminLoyaltyManagerProps {
@@ -94,9 +95,13 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
   const [adjusting, setAdjusting] = useState<boolean>(false);
   const [lastAwardShare, setLastAwardShare] = useState<{
     customerName: string;
+    email: string;
     phone: string;
+    memberCode: string;
+    stampsCount: number;
     message: string;
   } | null>(null);
+  const [downloadingPassImg, setDownloadingPassImg] = useState(false);
 
   // Search filter
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -173,10 +178,25 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
         const firstName = (targetCust?.full_name || 'Cult Member').split(' ')[0];
         const cleanPhone = String(targetCust?.phone || '').replace(/\D/g, '');
         const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
-        const msg = `Hey ${firstName}! 🔥 You just earned +${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''} (${manualReason.trim()})!\n\nCollect 7 badges to unlock a FREE 240 GSM Heavyweight Cult Tee. Plus, we have live drop offers & FREE delivery on orders ₹1,499+ waiting for you!\n\nShop your next drop now: https://th3ee.in/shop`;
+        const existingActiveForCust = stamps.filter(
+          (s) => s.customer_id === selectedCustomerId && s.status === 'active'
+        ).length;
+        const updatedStamps = Math.min(settings.stampsPerReward || 7, existingActiveForCust + manualDelta);
+        const remaining = Math.max(0, (settings.stampsPerReward || 7) - updatedStamps);
+        const memberCode = selectedCustomerId.slice(-6).toUpperCase();
+
+        const msg = `Hey ${firstName}! 🔥 Great news from TH3EE!\n\nYou just earned +${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''} (${updatedStamps.toString().padStart(2, '0')}/07 stamps collected)!\n\n${
+          remaining === 0
+            ? 'Your FREE GIFT (Complimentary 240 GSM Heavyweight Cult Tee) is now UNLOCKED! Claim it on your Member Pass or shop again to keep the streak alive.'
+            : `Shop again to earn ${remaining} more badge${remaining === 1 ? '' : 's'} and receive a FREE GIFT (Complimentary 240 GSM Cult Tee)! Plus, live drop offers & FREE delivery on orders ₹1,499+ are waiting for you.`
+        }\n\nShop your next drop now: https://th3ee.in/shop\nMember Pass: https://th3ee.in/account`;
+
         setLastAwardShare({
           customerName: targetCust?.full_name || targetCust?.email || 'Customer',
+          email: targetCust?.email || '',
           phone: waPhone,
+          memberCode,
+          stampsCount: updatedStamps,
           message: msg
         });
       }
@@ -607,13 +627,52 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
                 {lastAwardShare.message}
               </pre>
               <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={downloadingPassImg}
+                  onClick={async () => {
+                    try {
+                      setDownloadingPassImg(true);
+                      const dateStr = new Date().toLocaleDateString('en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric'
+                      }).toUpperCase();
+                      await downloadPassBadge({
+                        memberName: lastAwardShare.customerName,
+                        memberEmail: lastAwardShare.email,
+                        memberCode: lastAwardShare.memberCode,
+                        stampsCount: lastAwardShare.stampsCount,
+                        totalStamps: settings.stampsPerReward || 7,
+                        dateStr,
+                        verificationUrl: `https://th3ee.in/verify-pass?member=${encodeURIComponent(lastAwardShare.memberCode)}`
+                      });
+                      showNotification('Member Pass image downloaded — attach it in WhatsApp or Gmail!');
+                    } catch {
+                      showNotification({ type: 'error', message: 'Failed to generate Member Pass image.' });
+                    } finally {
+                      setDownloadingPassImg(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-[#E51E2B] hover:bg-red-700 text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {downloadingPassImg ? 'Generating Pass...' : 'Download Member Pass Image'}
+                </button>
                 <a
                   href={`https://wa.me/${lastAwardShare.phone}?text=${encodeURIComponent(lastAwardShare.message)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3 py-1.5 bg-[#25D366] hover:bg-[#1ebe5d] text-white text-[10px] font-black uppercase tracking-wider transition-colors"
                 >
-                  Send via WhatsApp →
+                  Share via WhatsApp →
+                </a>
+                <a
+                  href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(lastAwardShare.email)}&su=${encodeURIComponent('You Earned a TH3EE Loyalty Badge! Shop Again for Your Free Gift 🎁')}&body=${encodeURIComponent(lastAwardShare.message)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black uppercase tracking-wider transition-colors"
+                >
+                  Share via Gmail →
                 </a>
                 <button
                   type="button"

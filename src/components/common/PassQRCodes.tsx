@@ -208,7 +208,7 @@ export async function downloadPassBadge(opts: DownloadPassBadgeOptions): Promise
   ctx.fill();
   ctx.fillStyle = '#E51E2B';
   ctx.font = '700 11px monospace';
-  ctx.fillText('ATELIER', cardX + 36 + thWidth + threeWidth + 44, cardY + 51);
+  ctx.fillText('OFFICIAL', cardX + 36 + thWidth + threeWidth + 44, cardY + 51);
 
   // Pass ID on Right
   const cleanCode = opts.memberCode.replace(/^TH3EE-/i, '').toUpperCase();
@@ -233,7 +233,7 @@ export async function downloadPassBadge(opts: DownloadPassBadgeOptions): Promise
 
   ctx.fillStyle = '#9CA3AF';
   ctx.font = '600 12px sans-serif';
-  ctx.fillText('ATELIER MEMBER', cardX + 36, cardY + 148);
+  ctx.fillText('OFFICIAL MEMBER', cardX + 36, cardY + 148);
 
   // Center Arrow Badge
   const badgeCenterX = cardX + cardW / 2;
@@ -311,7 +311,7 @@ export async function downloadPassBadge(opts: DownloadPassBadgeOptions): Promise
   ctx.textAlign = 'left';
   ctx.fillStyle = '#9CA3AF';
   ctx.font = '600 12px sans-serif';
-  ctx.fillText('CARDHOLDER / PASSENGER', col1X, cardY + 274);
+  ctx.fillText('CARDHOLDER', col1X, cardY + 274);
   ctx.fillStyle = '#111113';
   ctx.font = '900 18px sans-serif';
   const displayName = (opts.memberName || 'TH3EE PATRON').toUpperCase();
@@ -463,7 +463,7 @@ export async function downloadPassBadge(opts: DownloadPassBadgeOptions): Promise
   // Footer copyright
   ctx.fillStyle = '#71717A';
   ctx.font = '600 12px monospace';
-  ctx.fillText('TH3EE™ CLOTHING CO. // ATELIER CULT PASS', width / 2, height - 32);
+  ctx.fillText('TH3EE™ CLOTHING CO. // OFFICIAL CULT PASS', width / 2, height - 32);
 
   // Convert to image download
   const cleanDate = (opts.dateStr || 'DATE').replace(/[^a-zA-Z0-9-]/g, '-');

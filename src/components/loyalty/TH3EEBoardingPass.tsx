@@ -93,7 +93,7 @@ export const TH3EEBoardingPass: React.FC<TH3EEBoardingPassProps> = ({
             <span className="text-[#E51E2B] px-0.5">3</span>
             <span className="text-neutral-900">EE</span>
             <span className="text-[9px] font-mono tracking-widest text-[#E51E2B] font-bold uppercase ml-1.5 px-1.5 py-0.5 bg-red-50 rounded">
-              ATELIER
+              OFFICIAL
             </span>
           </div>
           <span className="text-[10px] font-mono font-bold tracking-wider text-neutral-400 uppercase">
@@ -108,7 +108,7 @@ export const TH3EEBoardingPass: React.FC<TH3EEBoardingPassProps> = ({
               PATRON
             </span>
             <span className="text-[10px] text-neutral-400 font-medium tracking-wide uppercase block">
-              Atelier Member
+              Official Member
             </span>
           </div>
 
@@ -162,7 +162,7 @@ export const TH3EEBoardingPass: React.FC<TH3EEBoardingPassProps> = ({
         <div className="grid grid-cols-2 gap-3 py-3 border-t border-neutral-100 text-left">
           <div>
             <span className="text-[9px] text-neutral-400 uppercase font-medium tracking-wider block">
-              Passenger / Cardholder
+              Cardholder
             </span>
             <span className="text-xs font-black uppercase text-neutral-900 mt-0.5 block truncate">
               {displayName}
