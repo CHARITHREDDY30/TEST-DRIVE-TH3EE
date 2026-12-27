@@ -11,6 +11,7 @@ function escapeXml(str: string): string {
 
 Deno.serve(async (req: Request): Promise<Response> => {
   const url = new URL(req.url);
+  const reqType = url.searchParams.get('type') || '';
   const slug = url.searchParams.get('slug') || url.searchParams.get('id');
 
   const corsHeaders = {
@@ -21,6 +22,57 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  // Official Member Pass Rich OG Preview for WhatsApp / Social Cards
+  if (reqType === 'pass') {
+    const imgParam = (url.searchParams.get('img') || '').trim();
+    const member = (url.searchParams.get('member') || 'CULT').trim().toUpperCase();
+    const stamps = (url.searchParams.get('stamps') || '01/07').trim();
+    const targetUrl = 'https://th3ee.in/account';
+
+    const cleanImg = imgParam
+      ? imgParam.startsWith('http')
+        ? imgParam
+        : `https://pub-7f200224eefe4b0b9b167a01c3d7dabe.r2.dev/${imgParam.replace(/^\/+/, '')}`
+      : 'https://th3ee.in/og-image.png';
+
+    const title = `TH3EE Official Member Pass (${stamps} Stamps) — ID TH3EE-${member}`;
+    const desc =
+      'You earned a TH3EE Loyalty Badge! Shop again to collect 7 badges and unlock a FREE 240 GSM Heavyweight Cult Tee + live drop offers.';
+
+    const passHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeXml(title)}</title>
+  <meta name="description" content="${escapeXml(desc)}" />
+  <meta property="og:site_name" content="TH3EE" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${escapeXml(title)}" />
+  <meta property="og:description" content="${escapeXml(desc)}" />
+  <meta property="og:url" content="${escapeXml(url.toString())}" />
+  <meta property="og:image" content="${escapeXml(cleanImg)}" />
+  <meta property="og:image:secure_url" content="${escapeXml(cleanImg)}" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="600" />
+  <meta property="og:image:height" content="920" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeXml(title)}" />
+  <meta name="twitter:description" content="${escapeXml(desc)}" />
+  <meta name="twitter:image" content="${escapeXml(cleanImg)}" />
+  <meta http-equiv="refresh" content="0;url=${targetUrl}" />
+  <script type="text/javascript">window.location.replace("${targetUrl}");</script>
+</head>
+<body style="font-family:sans-serif;text-align:center;padding:32px;background:#0a0a0c;color:#fff;">
+  <p>Opening your <a href="${targetUrl}" style="color:#E51E2B;font-weight:bold;">TH3EE Official Member Pass</a>...</p>
+</body>
+</html>`;
+
+    return new Response(passHtml, {
+      status: 200,
+      headers: { ...corsHeaders, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' }
+    });
   }
 
   if (!slug) {

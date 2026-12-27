@@ -199,6 +199,8 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
 
         // Automatically render & upload the customer's updated Member Pass image so it links directly in WhatsApp & Gmail
         let passImageUrl = verifyUrl;
+        let passShareLink = verifyUrl;
+        const stampLabel = `${updatedStamps.toString().padStart(2, '0')}/0${totalRequired}`;
         try {
           const passAsset = await renderPassBadgeBlob({
             memberName: fullName,
@@ -214,16 +216,18 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
             const uploaded = await uploadService.uploadImage(passFile, 'passes');
             if (uploaded?.url) {
               passImageUrl = uploaded.url;
+              const imgPath = uploaded.key || uploaded.url;
+              passShareLink = `https://th3ee.in/pass-card?img=${encodeURIComponent(imgPath)}&member=${encodeURIComponent(memberCode)}&stamps=${encodeURIComponent(stampLabel)}`;
             }
           }
         } catch (imgErr) {
           console.warn('Auto pass image upload note:', imgErr);
         }
 
-        const stampLabel = `${updatedStamps.toString().padStart(2, '0')}/0${totalRequired}`;
-
-        // 1. Dedicated WhatsApp Message Format
+        // 1. Dedicated WhatsApp Message Format (uses th3ee.in/pass-card OG preview so WhatsApp displays the Membership Card image!)
         const whatsappMessage = [
+          passShareLink,
+          '',
           `Hey *${firstName}*! 🔥`,
           `You just earned *+${manualDelta} Official TH3EE Loyalty Badge${manualDelta > 1 ? 's' : ''}*! (*${stampLabel} Stamps*)`,
           '',
@@ -231,9 +235,6 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
             ? `🎉 *FREE GIFT UNLOCKED:* Your complimentary 240 GSM Cult Tee is ready! Claim it on your Member Pass now.`
             : `🎁 *Shop again* to earn *${remaining} more badge${remaining === 1 ? '' : 's'}* and receive a *FREE GIFT* (Complimentary 240 GSM Heavyweight Cult Tee)!`,
           `✨ Plus, active drop offers & *FREE Delivery* on orders ₹1,499+ are live right now.`,
-          '',
-          `🎫 *Your Official Member Pass Image:*`,
-          passImageUrl,
           '',
           `🛒 *Shop Next Drop:* https://th3ee.in/shop`
         ].join('\n');
@@ -803,6 +804,38 @@ export const AdminLoyaltyManager: React.FC<AdminLoyaltyManagerProps> = ({
                       className="px-2.5 py-1.5 bg-neutral-900 hover:bg-[#E51E2B] text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50"
                     >
                       {downloadingPassImg ? 'Preparing Card...' : 'Share / Download Card PNG'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const dateStr = new Date().toLocaleDateString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric'
+                          }).toUpperCase();
+                          const asset = await renderPassBadgeBlob({
+                            memberName: lastAwardShare.customerName,
+                            memberEmail: lastAwardShare.email,
+                            memberCode: lastAwardShare.memberCode,
+                            stampsCount: lastAwardShare.stampsCount,
+                            totalStamps: settings.stampsPerReward || 7,
+                            dateStr,
+                            verificationUrl: `https://th3ee.in/verify-pass?member=${encodeURIComponent(lastAwardShare.memberCode)}`
+                          });
+                          if (asset && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+                            await navigator.clipboard.write([new ClipboardItem({ 'image/png': asset.blob })]);
+                            showNotification('Card image copied! Press Ctrl+V inside WhatsApp or Gmail to attach it.');
+                            return;
+                          }
+                          showNotification({ type: 'info', message: 'Use Share / Download Card PNG to attach the image.' });
+                        } catch {
+                          showNotification({ type: 'info', message: 'Use Share / Download Card PNG to attach the image.' });
+                        }
+                      }}
+                      className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                    >
+                      Copy Card Image (Ctrl+V)
                     </button>
                   </div>
                 </div>
